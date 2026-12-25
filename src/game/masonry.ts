@@ -40,13 +40,13 @@ export function finishMaterials() {
     pane: make({
       roughness: 0.2,
       metalness: 0.35,
-      emissive: 0xffb45c,
+      emissive: 0xffbd7a,
       emissiveIntensity: 0,
     }),
   });
 }
 export function landmarkNight(night: number) {
-  if (finishes) finishes.pane.emissiveIntensity = night * 0.62;
+  if (finishes) finishes.pane.emissiveIntensity = night * 0.9;
 }
 
 /** A pointed eastern arch, drawn counter-clockwise from the bottom left. */

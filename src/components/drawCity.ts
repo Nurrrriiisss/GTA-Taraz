@@ -99,6 +99,31 @@ function routeTo(hud: HudSnapshot, target: { x: number; z: number }) {
   return cached.path;
 }
 
+// The radar is a night chart, so it stays readable over bright paving. The full map is paper.
+const PAPER = {
+  land: '#e8e0cd',
+  park: '#9cbb84',
+  plaza: '#d5c8ae',
+  water: '#3f9fb0',
+  block: '#c2b9a6',
+  site: '#d08a43',
+  avenue: '#3a3f58',
+  street: '#7c7b85',
+  casing: '#312b45',
+  foot: '#55307f',
+};
+const CHART: typeof PAPER = {
+  land: '#222a45',
+  park: '#2f6455',
+  plaza: '#3a3f58',
+  water: '#1f8f9c',
+  block: '#36405f',
+  site: '#d08a43',
+  avenue: '#d9cba9',
+  street: '#8c89a0',
+  casing: '#11152a',
+  foot: '#e0b8ff',
+};
 export function drawCity(
   ctx: CanvasRenderingContext2D,
   hud: HudSnapshot,
@@ -110,34 +135,35 @@ export function drawCity(
   const { streets, blocks, sites, water, rail } = radarSize
     ? localLayers(x, z, radarSize / scale)
     : (layers ??= buildLayers());
-  const { minX, maxX, minZ, maxZ } = WORLD_PLAY_BOUNDS;
+  const { minX, maxX, minZ, maxZ } = WORLD_PLAY_BOUNDS,
+    ink = radarSize ? CHART : PAPER;
   ctx.save();
   ctx.scale(scale, scale);
   ctx.translate(-x, -z);
-  ctx.fillStyle = '#e4e2d7';
+  ctx.fillStyle = ink.land;
   ctx.fillRect(minX, minZ, maxX - minX, maxZ - minZ);
   ctx.beginPath();
   ctx.rect(minX, minZ, maxX - minX, maxZ - minZ);
   ctx.clip();
-  ctx.fillStyle = '#87b68a';
+  ctx.fillStyle = ink.park;
   for (const [cx, cz, w, d] of TARAZ_COURTYARDS) ctx.fillRect(cx - w / 2, cz - d / 2, w, d);
   for (const g of GROUNDS) {
-    ctx.fillStyle = g.kind === 'park' ? '#87b68a' : '#cfc7b6';
+    ctx.fillStyle = g.kind === 'park' ? ink.park : ink.plaza;
     ctx.beginPath();
     for (const [gx, gz] of g.edge) ctx.lineTo(gx, gz);
     ctx.fill();
   }
-  ctx.fillStyle = '#408bc0';
+  ctx.fillStyle = ink.water;
   ctx.fill(water);
-  ctx.fillStyle = '#bbb9b0';
+  ctx.fillStyle = ink.block;
   ctx.fill(blocks);
-  ctx.fillStyle = '#d99a52';
+  ctx.fillStyle = ink.site;
   ctx.fill(sites);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (const [width, path] of streets) {
     ctx.lineWidth = Math.max(0.7 / scale, width);
-    ctx.strokeStyle = width >= 8 ? '#303e50' : '#6d7986';
+    ctx.strokeStyle = width >= 8 ? ink.avenue : ink.street;
     ctx.stroke(path);
   }
   // Who runs which district. Contested ground pulses with the redraw.
@@ -155,7 +181,7 @@ export function drawCity(
   }
   ctx.globalAlpha = 1;
   const round = ABAI_ROUNDABOUT;
-  ctx.fillStyle = '#649364';
+  ctx.fillStyle = ink.park;
   ctx.beginPath();
   ctx.arc(round.x, round.z, round.innerRadius, 0, 2 * Math.PI);
   ctx.fill();
@@ -170,7 +196,7 @@ export function drawCity(
     ctx.beginPath();
     for (const p of route) ctx.lineTo(p.x, p.z);
     ctx.lineWidth = 5.5 / scale;
-    ctx.strokeStyle = '#312b45';
+    ctx.strokeStyle = ink.casing;
     ctx.stroke();
     ctx.lineWidth = 3 / scale;
     ctx.strokeStyle = target.color;
@@ -181,7 +207,7 @@ export function drawCity(
       for (const p of foot) ctx.lineTo(p.x, p.z);
       ctx.setLineDash([2.1 / scale, 2.8 / scale]);
       ctx.lineWidth = 2.5 / scale;
-      ctx.strokeStyle = '#55307f';
+      ctx.strokeStyle = ink.foot;
       ctx.stroke();
     }
   }

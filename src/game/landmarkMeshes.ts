@@ -1008,17 +1008,13 @@ export function buildLandmark(site: Site, shadows = true) {
 export const buildLandmarks = (shadows: boolean) => LANDMARKS.map((s) => buildLandmark(s, shadows));
 
 /** Lawns under the parks and stone paving on the main square. */
-export function buildGrounds(grass: T.Material, shadows: boolean) {
-  const paving = new T.MeshStandardMaterial({
-    color: 0xaba59b,
-    roughness: 0.94,
-  });
+export function buildGrounds(grass: T.Material, stone: T.Material, shadows: boolean) {
   return GROUNDS.map((g) => {
     const shape = new T.Shape(g.edge.map(([x, z]) => new T.Vector2(x, -z)));
     const geometry = new T.ShapeGeometry(shape).rotateX(-Math.PI / 2);
     const uv = geometry.attributes.uv;
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 60, uv.getY(i) / 60);
-    const mesh = new T.Mesh(geometry, g.kind === 'park' ? grass : paving);
+    const mesh = new T.Mesh(geometry, g.kind === 'park' ? grass : stone);
     mesh.position.y = -0.02;
     mesh.receiveShadow = shadows;
     mesh.name = g.name;

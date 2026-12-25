@@ -20,15 +20,32 @@ import type { Beat } from './contest';
 import { recycleTraffic } from './traffic';
 import { headlightPool } from './headlights';
 import { inWater, talasWake } from './talas';
-import { lotShadows, lampLight, shadeTrees, leafTexture } from './districtLight';
+import { lotShadows, lampLight, shadeTrees } from './districtLight';
 import { inCity, junctionDegree, streetAccess } from './navigation';
-import { partitionInstances, residentialBlocks } from './cityMeshes';
+import { partitionInstances } from './cityMeshes';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { air, installAtmosphere } from './render/atmosphere';
+import { beacon, glows, Puffs } from './render/effects';
+import { residentialBlocks } from './render/facades';
+import { buildTrees, Meadow, type Trees } from './render/greenery';
+import { bakeLand, landTexture } from './render/land';
+import { FrameMeter } from './render/meter';
+import { blankLook, lookAt } from './render/palette';
+import { Post } from './render/post';
+import {
+  loadChoice,
+  lowerLevel,
+  resolveLevel,
+  saveChoice,
+  TIERS,
+  type Choice,
+  type Level,
+} from './render/quality';
+import { SilkSky, SkyProbe } from './render/sky';
+import { createSurfaces, type Surfaces } from './render/surfaces';
 import { storefront } from './architecture';
 import { BUSINESSES } from './places';
 import { Crowd } from './crowd';
-import { AmberSky } from './sky';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { TarazAudioEngine } from './audio';
 import {
@@ -104,6 +121,8 @@ interface ParticleSlot {
   life: number;
   maxLife: number;
   scale: number;
+  hot: boolean;
+  seed: number;
   color: THREE.Color;
 }
 
@@ -131,10 +150,7 @@ function distPointToSegment2D(
 const _vecA = new THREE.Vector3();
 const _vecB = new THREE.Vector3();
 const _vecC = new THREE.Vector3();
-const _mat4 = new THREE.Matrix4();
-const _quat = new THREE.Quaternion();
 const _euler = new THREE.Euler();
-const _scaleVec = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _tmpColor = new THREE.Color();
 
@@ -147,7 +163,19 @@ export class TarazWorldEngine {
   private isSoftwareGl: boolean;
   private textures: ProceduralTextureSet;
   private audio = new TarazAudioEngine();
-  private envRT: THREE.WebGLRenderTarget;
+  private choice: Choice = loadChoice();
+  private level: Level;
+  private gpu = '';
+  private post: Post;
+  private probe: SkyProbe;
+  private surfaces: Surfaces;
+  private look = blankLook();
+  private meadow: Meadow;
+  private trees!: Trees;
+  private details: THREE.InstancedMesh[] = [];
+  /** Painted shade for GPUs that draw no real shadows. */
+  private fakeShade: THREE.InstancedMesh[] = [];
+  private meter = new FrameMeter();
 
   private sim: WorldSimState;
   private vehicleRigs: Record<string, VehicleVisualRig> = {};
@@ -167,7 +195,7 @@ export class TarazWorldEngine {
     this.worn = key;
     const old = this.playerRig;
     // The default look keeps the model's own colours.
-    this.playerRig = buildPlayerCharacterMesh(this.textures, !this.isSoftwareGl, {
+    this.playerRig = buildPlayerCharacterMesh(this.textures, true, {
       ...(o.jacket ? { jacketColor: CLOTHES.jacket[o.jacket][2] } : {}),
       ...(o.cap ? { capColor: CLOTHES.cap[o.cap][2] } : {}),
       ...(o.pants ? { pantsColor: CLOTHES.pants[o.pants][2] } : {}),
@@ -186,9 +214,13 @@ export class TarazWorldEngine {
   private sunLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
-  private sky: AmberSky;
+  private sky: SilkSky;
   private crowd!: Crowd;
   private sunDir = new THREE.Vector3(0.5, 0.7, 0.38).normalize();
+  private moonDir = new THREE.Vector3(0.4, 0.6, -0.5).normalize();
+  /** Direction of whichever of the two lights the city now. */
+  private keyDir = new THREE.Vector3(0, 1, 0);
+  private smokeLight = new THREE.Color(1, 1, 1);
   private windTimeUniform = { value: 0 };
   private streetlightBulbMat!: THREE.MeshStandardMaterial;
   private skyColor = new THREE.Color(0xc9d7df);
@@ -229,14 +261,24 @@ export class TarazWorldEngine {
     this.headlights.update(this.sim, this.camera.position, this.night.value);
     const heightFactor =
       this.sim.phase === 'intro' ? Math.min(1, Math.max(0, (this.camera.position.y - 8) / 52)) : 0;
+    const tier = TIERS[this.level];
+    // Haze swallows a block just before it is dropped, whatever the range of the tier.
     if (this.scene.fog instanceof THREE.FogExp2)
       this.scene.fog.density =
-        THREE.MathUtils.lerp(0.00324, 0.00125, heightFactor) *
+        THREE.MathUtils.lerp(1.72 / tier.range, 0.00125, heightFactor) *
         (1 + (WEATHER[this.sim.street.weather.kind].fog - 1) * this.storm());
 
     // Skip entire blocks beyond the fog horizon. Also cull trees and lamps,
     // whose thousands of small details dominate software WebGL draw time.
-    this.sky.update(this.camera, this.sunDir, this.skyColor);
+    this.sky.position.copy(this.camera.position);
+    this.sky.update(
+      this.look,
+      this.skyColor,
+      this.sunDir,
+      this.moonDir,
+      this.storm(),
+      this.windTimeUniform.value
+    );
     this.crowd?.update(
       this.camera.position,
       this.sim.phase === 'intro' ? this.sim.introElapsed : this.sim.elapsedTime,
@@ -249,8 +291,7 @@ export class TarazWorldEngine {
     this.viewFrustum.setFromProjectionMatrix(
       this.viewMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse)
     );
-    const limit = 530 + heightFactor * 800;
-    const visible = (s: THREE.Sphere) => {
+    const visible = (s: THREE.Sphere, limit = tier.range + heightFactor * (1330 - tier.range)) => {
       const dist2 = s.center.distanceToSquared(this.camera.position);
       return (
         dist2 < (limit + s.radius) ** 2 &&
@@ -258,16 +299,81 @@ export class TarazWorldEngine {
       );
     };
     for (const { object, sphere } of this.scenery) object.visible = visible(sphere);
-    for (const chunk of this.districtMeshes) {
-      const sphere = chunk.boundingSphere!;
-      // The ground shadow shader fades out completely at 520m.
-      chunk.visible =
-        visible(sphere) &&
-        (!chunk.userData.shadow ||
-          sphere.center.distanceToSquared(this.camera.position) < (sphere.radius + 640) ** 2);
-    }
+    for (const chunk of this.districtMeshes) chunk.visible = visible(chunk.boundingSphere!);
+    for (const chunk of this.fakeShade) chunk.visible = !tier.shadow && visible(chunk.boundingSphere!, 520);
+    for (const chunk of this.details) chunk.visible = visible(chunk.boundingSphere!, tier.detail);
+    // The same district holds its trees twice: leafy up close, plain crowns further out.
+    this.trees.far.forEach((far, i) => {
+      const sphere = far.boundingSphere!,
+        seen = visible(sphere),
+        leafy = seen && visible(sphere, tier.leaves);
+      this.trees.near[i].visible = leafy;
+      far.visible = seen && !leafy;
+    });
+    this.meadow.update(this.camera, tier.grass, this.camera.position.y > 26);
     for (const chunk of this.glows) chunk.visible = this.night.value > 0.01 && visible(chunk.boundingSphere!);
-    this.renderer.render(this.scene, this.camera);
+    const sky = this.probe.update(
+      `${Math.round(this.sim.phase === 'title' ? 0 : this.sim.timeOfDayHours * 4)}/${Math.round(this.storm() * 4)}`,
+      this.look
+    );
+    if (sky) this.scene.environment = sky;
+    this.post.render(
+      this.scene,
+      this.camera,
+      this.look,
+      this.sunDir,
+      this.storm(),
+      this.windTimeUniform.value
+    );
+    this.meter.count(this.post.calls, this.post.triangles, this.level);
+  }
+
+  /** The player's choice, and the tier it leads to on this GPU. */
+  public graphics(): { choice: Choice; level: Level } {
+    return { choice: this.choice, level: this.level };
+  }
+  public setGraphics(choice: Choice): void {
+    this.choice = choice;
+    saveChoice(choice);
+    this.sharpness = 1;
+    this.settled = false;
+    this.lastPace = this.slowFor = this.frames = 0;
+    this.applyLevel(resolveLevel(choice, this.gpu, this.isSoftwareGl, matchMedia('(pointer: coarse)').matches));
+    // The game sleeps behind the menu. Show the new look there at once.
+    if (this.sleeping) this.drawScene();
+  }
+  private applyLevel(level: Level): void {
+    this.level = level;
+    const tier = TIERS[level],
+      shadow = this.sunLight.shadow;
+    this.renderer.shadowMap.enabled = this.sunLight.castShadow = tier.shadow > 0;
+    if (tier.shadow) {
+      shadow.map?.dispose();
+      shadow.map = null;
+      shadow.mapSize.setScalar(tier.shadow);
+      const { camera } = shadow,
+        d = tier.shadowReach;
+      camera.left = camera.bottom = -d;
+      camera.right = camera.top = d;
+      camera.updateProjectionMatrix();
+    }
+    this.scene.traverse((o) => {
+      const m = (o as THREE.Mesh).material;
+      for (const one of Array.isArray(m) ? m : m ? [m] : []) one.needsUpdate = true;
+    });
+    this.renderer.setPixelRatio(this.pixelRatio());
+    this.post.setTier(tier);
+  }
+  /** Centre the shadow map on a point, snapped to its own texels so edges do not crawl. */
+  private aimSun(x: number, z: number): void {
+    const tier = TIERS[this.level],
+      texel = tier.shadow ? (tier.shadowReach * 2) / tier.shadow : 0.1;
+    const sx = Math.round(x / texel) * texel,
+      sz = Math.round(z / texel) * texel;
+    this.sunLight.position.set(sx + this.keyDir.x * 190, this.keyDir.y * 190, sz + this.keyDir.z * 190);
+    this.sunLight.target.position.set(sx, 0, sz);
+    this.rimLight.position.set(sx - this.keyDir.x * 95, 70, sz - this.keyDir.z * 95);
+    this.rimLight.target.position.set(sx, 0, sz);
   }
 
   public readonly radio = new Radio(
@@ -321,7 +427,7 @@ export class TarazWorldEngine {
   private cameraCandidates: THREE.Object3D[] = [];
   private cameraHits: THREE.Intersection[] = [];
 
-  private particleMesh: THREE.InstancedMesh;
+  private puffs = new Puffs(MAX_PARTICLES);
   private particles: ParticleSlot[] = [];
   private particleCursor = 0;
 
@@ -403,7 +509,7 @@ export class TarazWorldEngine {
         if (!gl) return true;
         const ext = gl.getExtension('WEBGL_debug_renderer_info');
         const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-        const gpu = String(gl.getParameter(param));
+        const gpu = (this.gpu = String(gl.getParameter(param)));
         gl.getExtension('WEBGL_lose_context')?.loseContext();
         return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
       } catch {
@@ -411,19 +517,30 @@ export class TarazWorldEngine {
       }
     })();
 
+    this.level = resolveLevel(
+      this.choice,
+      this.gpu,
+      this.isSoftwareGl,
+      matchMedia('(pointer: coarse)').matches
+    );
+    installAtmosphere();
+    bakeLand();
+
     // 2. Renderer setup
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      // Edges are smoothed in the scene buffer of render/post.ts.
+      antialias: false,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.83;
+    // The film curve is part of the last pass, after bloom.
+    this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.setPixelRatio(this.pixelRatio());
     this.renderer.setSize(width, height, false);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    const tier = TIERS[this.level];
+    this.renderer.shadowMap.enabled = tier.shadow > 0;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.domElement.style.imageRendering = 'auto';
     this.renderer.domElement.style.display = 'block';
@@ -435,47 +552,48 @@ export class TarazWorldEngine {
     this.scene = new THREE.Scene();
     const skyColor = new THREE.Color(0xf1d2ac);
     this.scene.background = skyColor;
-    this.scene.fog = new THREE.FogExp2(0xf1d2ac, this.isSoftwareGl ? 0.00465 : 0.00345);
+    this.scene.fog = new THREE.FogExp2(0xf1d2ac, 0.0032);
 
-    this.sky = new AmberSky();
+    this.sky = new SilkSky();
     this.scene.add(this.sky);
 
     this.camera = new THREE.PerspectiveCamera(58, width / height, 0.18, 3800);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.47;
-    pmrem.dispose();
+    this.probe = new SkyProbe(this.renderer, this.sky);
+    this.post = new Post(this.renderer, tier);
 
-    // 4. Lighting Rig (Warm Kazakh Sun + Cool Sky Hemisphere + Subtle Silhouette Rim Light)
+    // 4. Lighting rig. Colours and power come from render/palette.ts
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x857862, 0.82);
     this.hemiLight = hemi;
     this.scene.add(hemi);
 
     this.sunLight = new THREE.DirectionalLight(0xffcd86, 2.3);
     this.sunLight.position.set(120, 155, 85);
-    this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(this.isSoftwareGl ? 1024 : 2048, this.isSoftwareGl ? 1024 : 2048);
-    const d = 72;
+    this.sunLight.castShadow = tier.shadow > 0;
+    this.sunLight.shadow.mapSize.setScalar(tier.shadow || 1024);
+    const d = tier.shadowReach || 64;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 360;
-    this.sunLight.shadow.bias = -0.00045;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.camera.far = 420;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.045;
+    this.sunLight.shadow.radius = 1.6;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
     this.rimLight = new THREE.DirectionalLight(0xb8d4ff, 0.45);
     this.rimLight.position.set(-95, 70, -110);
-    this.scene.add(this.rimLight);
+    this.scene.add(this.rimLight, this.rimLight.target);
 
     // 5. Procedural Textures & City Geometry
     const maxAniso = this.isSoftwareGl ? 1 : Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
     this.textures = createProceduralTextures(maxAniso);
+    this.surfaces = createSurfaces(this.isSoftwareGl ? 1 : 8);
+    this.meadow = new Meadow(TIERS.high.grass);
+    this.scene.add(this.meadow.mesh);
 
     const startOfCity = this.scene.children.length;
     this.buildTarazCityEnvironment();
@@ -488,7 +606,14 @@ export class TarazWorldEngine {
       this.safehouseMarker,
       this.streetRaceMarker,
     ]);
-    const chunks = new Set<THREE.Object3D>([...this.districtMeshes, ...this.glows]);
+    const chunks = new Set<THREE.Object3D>([
+      ...this.districtMeshes,
+      ...this.glows,
+      ...this.details,
+      ...this.fakeShade,
+      ...this.trees.near,
+      ...this.trees.far,
+    ]);
     for (const object of this.scene.children.slice(startOfCity)) {
       if (live.has(object)) continue;
       object.updateMatrixWorld(true);
@@ -514,7 +639,7 @@ export class TarazWorldEngine {
     document.body.dataset.state = initialPhase;
 
     this.headlights = headlightPool(!this.isSoftwareGl);
-    this.playerRig = buildPlayerCharacterMesh(this.textures, !this.isSoftwareGl);
+    this.playerRig = buildPlayerCharacterMesh(this.textures, true);
     this.playerRig.root.visible = false;
     this.scene.add(this.playerRig.root);
     this.fx = new StreetFx(this.scene, (...a) => this.spawnParticle(...a));
@@ -554,15 +679,6 @@ export class TarazWorldEngine {
     this.scene.add(this.sideJobBeacon);
 
     // 8. Pooled Particle System (Zero GC)
-    const partGeo = new THREE.DodecahedronGeometry(0.35, 0);
-    const partMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.78,
-    });
-    this.particleMesh = new THREE.InstancedMesh(partGeo, partMat, MAX_PARTICLES);
-    this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.particleMesh.frustumCulled = false;
     for (let i = 0; i < MAX_PARTICLES; i++) {
       this.particles.push({
         active: false,
@@ -575,17 +691,14 @@ export class TarazWorldEngine {
         life: 0,
         maxLife: 1,
         scale: 0,
+        hot: false,
+        seed: Math.random(),
         color: new THREE.Color(0xffffff),
       });
-      _mat4.makeTranslation(0, -50, 0);
-      this.particleMesh.setMatrixAt(i, _mat4);
-      this.particleMesh.setColorAt(i, _tmpColor.setHex(0xffffff));
     }
-    this.scene.add(this.particleMesh);
+    this.scene.add(this.puffs.mesh);
 
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
-    }
+    if (!this.isSoftwareGl) this.post.warm(this.scene, this.camera);
 
     // Bind window & mouse orbit listeners
     window.addEventListener('resize', this.handleResize);
@@ -627,6 +740,7 @@ export class TarazWorldEngine {
     }
 
     this.updateDayNightLighting(this.sim.phase === 'title' ? 16.6 : this.sim.timeOfDayHours);
+    this.aimSun(this.camera.position.x, this.camera.position.z);
     this.onHudUpdate(buildHudSnapshot(this.sim));
     this.drawScene();
     this.lastTimeMs = performance.now();
@@ -634,121 +748,27 @@ export class TarazWorldEngine {
   }
 
   private createBeaconGroup(hexColor: number, beamHeight: number): THREE.Group {
-    const g = new THREE.Group();
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(2.6, 3.3, 28),
-      new THREE.MeshBasicMaterial({
-        color: hexColor,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.88,
-      })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.08;
-
-    const beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.1, 1.9, beamHeight, 14, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: hexColor,
-        transparent: true,
-        opacity: 0.22,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
-    beam.position.y = beamHeight / 2;
-
-    const diamond = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.95, 0),
-      new THREE.MeshStandardMaterial({
-        color: hexColor,
-        emissive: hexColor,
-        emissiveIntensity: 0.9,
-        roughness: 0.2,
-      })
-    );
-    diamond.position.y = 3.2;
-
-    g.add(ring, beam, diamond);
-    return g;
+    return beacon(hexColor, beamHeight, this.windTimeUniform);
   }
 
   private buildTarazCityEnvironment(): void {
-    const castShadows = !this.isSoftwareGl;
+    // The shadow pass itself is switched by the graphics tier.
+    const castShadows = true;
 
     // 1. Extended Kazakh Steppe Terrain (2600m x 2600m so no empty void)
     const steppeGeo = new THREE.PlaneGeometry(9000, 9000);
     steppeGeo.rotateX(-Math.PI / 2);
-    const steppeMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: this.textures.steppeGroundMap,
-      roughness: 0.95,
-    });
-    const steppeGround = new THREE.Mesh(steppeGeo, steppeMat);
-    steppeGround.position.y = -0.18;
+    const steppeGround = new THREE.Mesh(steppeGeo, this.surfaces.ground);
+    // Well below the river. A plane this large is too imprecise to sit just under the water.
+    steppeGround.position.y = -0.9;
     steppeGround.receiveShadow = castShadows;
     this.scene.add(steppeGround);
 
-    // 2. Sculpted Snow-Capped Kirgiz Alatau Mountain Ridge Ring
-    const peakGeo = new THREE.ConeGeometry(118, 165, 10, 5);
-    const posAttr = peakGeo.attributes.position;
-    const peakColors = new Float32Array(posAttr.count * 3);
-    const cRock = new THREE.Color(0x5b6a77);
-    const cMid = new THREE.Color(0x7c8e99);
-    const cSnow = new THREE.Color(0xf1f5f9);
-    for (let i = 0; i < posAttr.count; i++) {
-      let vx = posAttr.getX(i);
-      const vy = posAttr.getY(i);
-      let vz = posAttr.getZ(i);
-      const hRatio = (vy + 82.5) / 165;
-      if (hRatio > 0.04 && hRatio < 0.96) {
-        const crag = 1 + 0.18 * Math.sin(vx * 0.09 + vz * 0.07) + 0.1 * Math.cos(vy * 0.11 + vx * 0.05);
-        vx *= crag;
-        vz *= crag;
-        posAttr.setXYZ(i, vx, vy, vz);
-      }
-      if (hRatio > 0.64) {
-        _tmpColor.copy(cMid).lerp(cSnow, Math.min(1, (hRatio - 0.64) / 0.16));
-      } else {
-        _tmpColor.copy(cRock).lerp(cMid, hRatio / 0.64);
-      }
-      peakColors[i * 3] = _tmpColor.r;
-      peakColors[i * 3 + 1] = _tmpColor.g;
-      peakColors[i * 3 + 2] = _tmpColor.b;
-    }
-    peakGeo.setAttribute('color', new THREE.BufferAttribute(peakColors, 3));
-    peakGeo.computeVertexNormals();
-
-    const mountainMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.9,
-      flatShading: true,
-    });
-    const peaks = new THREE.InstancedMesh(peakGeo, mountainMat, 36);
+    // The mountains are painted on the sky, see render/sky.ts.
     const dummy = new THREE.Object3D();
-    for (let i = 0; i < 36; i++) {
-      const ang = (i / 36) * Math.PI * 2;
-      const dist = 3780 + (i % 3) * 90;
-      dummy.position.set(Math.cos(ang) * dist, 48, Math.sin(ang) * dist);
-      dummy.rotation.y = ang + i * 0.45;
-      dummy.scale.set(1.3 + (i % 3) * 0.4, 0.85 + (i % 4) * 0.35, 1.2);
-      dummy.updateMatrix();
-      peaks.setMatrixAt(i, dummy.matrix);
-    }
-    peaks.computeBoundingSphere();
-    this.scene.add(peaks);
 
     // 3. Urban Concrete Sidewalk District Slabs carved around diagonal Talas River channel
-    const citySidewalkTex = this.textures.sidewalkMap.clone();
-    citySidewalkTex.needsUpdate = true;
-    citySidewalkTex.repeat.set(0.085, 0.085); // ShapeGeometry UVs are in world meters
-    const slabMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: citySidewalkTex,
-      roughness: 0.88,
-      side: THREE.DoubleSide,
-    });
+    const slabMat = this.surfaces.ground;
 
     const westBankShape = new THREE.Shape();
     westBankShape.moveTo(-2060, 2700);
@@ -783,17 +803,9 @@ export class TarazWorldEngine {
     // 4. Talas River Water Channel & Diagonal Stone Embankments
     const waterGeo = new THREE.PlaneGeometry(2100, 3710);
     waterGeo.rotateX(-Math.PI / 2);
-    const waterMat = new THREE.MeshStandardMaterial({
-      color: 0xdff6fa,
-      map: this.textures.waterRippleMap,
-      bumpMap: this.textures.waterBump,
-      bumpScale: 0.14,
-      roughness: 0.44,
-      metalness: 0.14,
-      envMapIntensity: 0.41,
-    });
-    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    const waterMesh = new THREE.Mesh(waterGeo, this.surfaces.water);
     waterMesh.position.set(2240, -0.14, -845);
+    waterMesh.receiveShadow = true;
     this.scene.add(waterMesh);
 
     const bankMat = new THREE.MeshStandardMaterial({ color: 0x8f8575, roughness: 0.9 });
@@ -926,36 +938,14 @@ export class TarazWorldEngine {
       polygonOffsetFactor: -5,
       polygonOffsetUnits: -5,
     };
-    const laneDashMat = new THREE.MeshStandardMaterial({ color: 0xf6d56f, ...paint });
+    const laneDashMat = new THREE.MeshStandardMaterial({ color: 0xd9d4c6, ...paint });
     const bridgeDeckMat = new THREE.MeshStandardMaterial({ color: 0xa69c8b, roughness: 0.85 });
-    const junctionAsphaltMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: this.textures.asphaltMap,
-      bumpMap: this.textures.asphaltBump,
-      bumpScale: 0.035,
-      roughnessMap: this.textures.asphaltRoughness,
-      roughness: 0.84,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-
     const roadTierGeos = new Map<string, THREE.BufferGeometry[]>();
     const paving = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({ color: 0xb2a084, map: this.textures.sidewalkMap, roughness: 0.93 }),
+      this.surfaces.pavement,
       TARAZ_ROADS.length
     );
-    const pavement = paving.material as THREE.MeshStandardMaterial;
-    pavement.onBeforeCompile = (shader) => {
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <uv_vertex>',
-        `
-        #include <uv_vertex>
-        vMapUv=uv*vec2(length(instanceMatrix[0].xyz),length(instanceMatrix[2].xyz))*.173;
-      `
-      );
-    };
     let paved = 0;
     const caps = new Map<string, { x: number; z: number; radius: number }>();
     const dashPlacements: Array<{ x: number; z: number; yaw: number }> = [];
@@ -970,20 +960,14 @@ export class TarazWorldEngine {
       const layerTier = rIdx % 6;
       if (!road.isBridge) {
         dummy.rotation.set(0, yaw, 0);
-        dummy.position.set(cx, -0.013, cz);
+        dummy.position.set(cx, -0.013 + (rIdx % 7) * 0.0008, cz);
         dummy.scale.set(road.width + 5.1, 1, len + 1.6);
         dummy.updateMatrix();
         paving.setMatrixAt(paved++, dummy.matrix);
       }
 
       const roadGeo = new THREE.PlaneGeometry(road.width, len);
-      const uRepeat = 1;
-      const vRepeat = Math.max(1, len / 18);
-      const uv = roadGeo.attributes.uv;
-      for (let i = 0; i < uv.count; i++) {
-        uv.setXY(i, uv.getX(i) * uRepeat, uv.getY(i) * vRepeat);
-      }
-      uv.needsUpdate = true;
+      roadGeo.setAttribute('span', new THREE.Float32BufferAttribute(Array(4).fill(road.width / 2), 1));
 
       roadGeo.rotateX(-Math.PI / 2);
       roadGeo.rotateY(yaw);
@@ -1032,7 +1016,7 @@ export class TarazWorldEngine {
 
     const capGeo = new THREE.CircleGeometry(1, 12);
     capGeo.rotateX(-Math.PI / 2);
-    const capMesh = new THREE.InstancedMesh(capGeo, junctionAsphaltMat, caps.size);
+    const capMesh = new THREE.InstancedMesh(capGeo, this.surfaces.junction, caps.size);
     let capIndex = 0;
     for (const { x, z, radius } of caps.values()) {
       dummy.position.set(x, 0.009, z);
@@ -1047,22 +1031,11 @@ export class TarazWorldEngine {
     paving.count = paved;
     paving.receiveShadow = castShadows;
     this.districtMeshes.push(...partitionInstances(paving));
-    const roadMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: this.textures.asphaltMap,
-      bumpMap: this.textures.asphaltBump,
-      bumpScale: 0.035,
-      roughnessMap: this.textures.asphaltRoughness,
-      roughness: 0.88,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
     roadTierGeos.forEach((tierGeos) => {
       const merged = mergeGeometries(tierGeos, false);
       tierGeos.forEach((g) => g.dispose());
       if (!merged) return;
-      const roadMesh = new THREE.Mesh(merged, roadMat);
+      const roadMesh = new THREE.Mesh(merged, this.surfaces.road);
       roadMesh.receiveShadow = castShadows;
       this.scene.add(roadMesh);
     });
@@ -1109,26 +1082,7 @@ export class TarazWorldEngine {
     // 5B. Abai / Kosheney Roundabout Ring & Central Landscaped Monument Island
     const rbt = ABAI_ROUNDABOUT;
     const rbtGeo = new THREE.RingGeometry(rbt.innerRadius - 0.5, rbt.outerRadius + 1.5, 48);
-    const rbtPos = rbtGeo.attributes.position;
-    const rbtUv = rbtGeo.attributes.uv;
-    for (let i = 0; i < rbtUv.count; i++) {
-      rbtUv.setXY(i, rbtPos.getX(i) / 10, rbtPos.getY(i) / 10);
-    }
-    rbtUv.needsUpdate = true;
-    const rbtAsphalt = new THREE.Mesh(
-      rbtGeo,
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: this.textures.asphaltMap,
-        bumpMap: this.textures.asphaltBump,
-        bumpScale: 0.035,
-        roughnessMap: this.textures.asphaltRoughness,
-        roughness: 0.86,
-        polygonOffset: true,
-        polygonOffsetFactor: -8,
-        polygonOffsetUnits: -8,
-      })
-    );
+    const rbtAsphalt = new THREE.Mesh(rbtGeo, this.surfaces.ring);
     rbtAsphalt.rotation.x = -Math.PI / 2;
     rbtAsphalt.position.set(rbt.x, 0.02, rbt.z);
     rbtAsphalt.receiveShadow = castShadows;
@@ -1151,13 +1105,7 @@ export class TarazWorldEngine {
       bridgeDeckMat
     );
     rbtCurb.position.set(rbt.x, 0.21, rbt.z);
-    const parkMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: this.textures.parkGrassMap,
-      bumpMap: this.textures.grassBump,
-      bumpScale: 0.035,
-      roughness: 0.92,
-    });
+    const parkMat = this.surfaces.park;
     const rbtLawn = new THREE.Mesh(new THREE.CircleGeometry(rbt.innerRadius - 0.45, 32), parkMat);
     rbtLawn.rotation.x = -Math.PI / 2;
     rbtLawn.position.set(rbt.x, 0.43, rbt.z);
@@ -1182,7 +1130,7 @@ export class TarazWorldEngine {
       this.scene.add(lawn);
     }
 
-    this.scene.add(...buildGrounds(parkMat, castShadows));
+    this.scene.add(...buildGrounds(parkMat, this.surfaces.plaza, castShadows));
 
     // Pedestrian zebra crosswalks at key Tole Bi / Abai Avenue crossings
     const crossMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, ...paint });
@@ -1237,12 +1185,9 @@ export class TarazWorldEngine {
       this.textures,
       castShadows
     );
-    this.blocks = residentialBlocks(
-      TARAZ_BUILDINGS.filter((b) => !openLots.has(b.id) && b.id.startsWith('osm_')),
-      this.textures,
-      castShadows,
-      this.night
-    );
+    const homes = residentialBlocks(TARAZ_BUILDINGS.filter((b) => !openLots.has(b.id) && b.id.startsWith('osm_')));
+    this.blocks = homes.blocks;
+    this.details = homes.details;
     for (const shop of BUSINESSES) {
       if (openLots.has(shop.lot)) continue;
       const facade = storefront(shop.w, shop.name, shop.kind);
@@ -1269,88 +1214,10 @@ export class TarazWorldEngine {
     this.scene.add(buildInstancedParkBenches(TARAZ_BENCHES, castShadows));
     this.scene.add(buildInstancedUrbanProps(TARAZ_URBAN_PROPS, castShadows));
 
-    // 9. Realistic Sculpted Multi-Cluster Steppe & Poplar Trees with Subtle GPU Wind Sway
-    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 3.3, 8);
-    trunkGeo.translate(0, 1.65, 0);
-    const trunkMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: this.textures.barkMap,
-      roughness: 0.92,
-    });
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, TARAZ_TREES.length);
-    trunks.castShadow = castShadows;
-
-    const blobPositions: Array<[number, number, number, number]> = [
-      [0, 4.4, 0, 1.75],
-      [-0.85, 4.0, 0.65, 1.25],
-      [0.88, 4.15, -0.55, 1.3],
-      [0.15, 5.75, 0.2, 1.38],
-      [-0.25, 6.75, -0.15, 0.95],
-    ];
-    const crownBlobs = blobPositions.map(([bx, by, bz, r]) => {
-      const g = new THREE.IcosahedronGeometry(r, 0);
-      g.translate(bx, by, bz);
-      return g;
-    });
-    const crownGeo = mergeGeometries(crownBlobs, false) ?? new THREE.IcosahedronGeometry(1.75, 1);
-    crownBlobs.forEach((g) => g.dispose());
-
-    const foliage = crownGeo.attributes.position,
-      shading = new Float32Array(foliage.count * 3);
-    for (let i = 0; i < foliage.count; i++) {
-      const y = foliage.getY(i),
-        x = foliage.getX(i),
-        z = foliage.getZ(i);
-      const factor = 0.94 + 0.08 * Math.cos(x * 24 + z * 7 + y * 14);
-      foliage.setXYZ(i, x * factor, y, z * factor);
-      const sun = Math.min(1.28, 0.42 + (y - 2.7) * 0.2);
-      shading.set([sun * 1.06, sun, sun * 0.91], i * 3);
-    }
-    crownGeo.setAttribute('color', new THREE.BufferAttribute(shading, 3));
-    const crownMat = new THREE.MeshStandardMaterial({
-      map: leafTexture(),
-      vertexColors: true,
-      color: 0xffffff,
-      roughness: 0.86,
-      flatShading: true,
-    });
-    crownMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uWindTime = this.windTimeUniform;
-      shader.vertexShader = 'uniform float uWindTime;\n' + shader.vertexShader;
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        float swayFactor = max(0.0, (position.y - 3.0) * 0.045);
-        #ifdef USE_INSTANCING
-          float phase = instanceMatrix[3][0] * 0.14 + instanceMatrix[3][2] * 0.14;
-        #else
-          float phase = 0.0;
-        #endif
-        transformed.x += sin(uWindTime * 1.45 + phase + position.y * 0.4) * swayFactor;
-        transformed.z += cos(uWindTime * 1.15 + phase) * swayFactor * 0.6;`
-      );
-    };
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, TARAZ_TREES.length);
-    crowns.castShadow = castShadows;
-    crowns.receiveShadow = castShadows;
-
-    TARAZ_TREES.forEach(([tx, tz], idx) => {
-      const s = 0.88 + ((idx * 37) % 30) * 0.01;
-      dummy.position.set(tx, 0, tz);
-      dummy.rotation.set(0, idx * 0.85, 0);
-      const wide = idx % 5 === 1 ? 0.66 : 1 + (idx % 4) * 0.155;
-      dummy.scale.set(s, s, s);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(idx, dummy.matrix);
-      dummy.scale.set(s * wide, s * (idx % 5 === 1 ? 1.56 : 1.08), s * wide);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(idx, dummy.matrix);
-      _tmpColor.setHex([0x94a44b, 0x87aa68, 0xcbbb57, 0x73a263, 0xb2bc58, 0x87a856, 0x729354][idx % 7]);
-      crowns.setColorAt(idx, _tmpColor);
-    });
-    trunks.computeBoundingSphere();
-    crowns.computeBoundingSphere();
-    this.districtMeshes.push(...partitionInstances(trunks), ...partitionInstances(crowns));
+    // 9. Trees: elms and pyramid poplars, see render/greenery.ts
+    this.trees = buildTrees(TARAZ_TREES, this.textures.barkMap);
+    this.districtMeshes.push(...this.trees.trunks);
+    this.scene.add(...this.trees.near, ...this.trees.far, ...this.details);
 
     // 10. Instanced Streetlights along Tole Bi Ave (shared with solid AABBs)
     const poleGeo = new THREE.CylinderGeometry(0.11, 0.16, 6.6, 6);
@@ -1400,9 +1267,8 @@ export class TarazWorldEngine {
     );
     this.glows = lampLight(this.night);
     this.scene.add(...this.glows);
-    const contact = lotShadows(TARAZ_BUILDINGS);
-    for (const chunk of contact) chunk.userData.shadow = true;
-    this.districtMeshes.push(...shadeTrees(this.textures.contactShadowMap), ...contact);
+    this.fakeShade = [...shadeTrees(this.textures.contactShadowMap), ...lotShadows(TARAZ_BUILDINGS)];
+    this.scene.add(...this.fakeShade);
     this.scene.add(...this.districtMeshes);
     this.districtMeshes.push(...this.blocks);
 
@@ -1470,7 +1336,7 @@ export class TarazWorldEngine {
         const slot = this.spareCars.findIndex((r) => r.root.name === spec.name);
         rig =
           slot < 0
-            ? buildVehicleMesh(spec, this.textures, !this.isSoftwareGl)
+            ? buildVehicleMesh(spec, this.textures, true)
             : this.spareCars.splice(slot, 1)[0];
         this.vehicleRigs[v.id] = rig;
         if (slot < 0) this.scene.add(rig.root);
@@ -1492,9 +1358,9 @@ export class TarazWorldEngine {
       }
 
       // Brake tail lights, Tulpar Garage custom paint & impact hit flash
-      rig.tailLightMaterial.emissiveIntensity = v.braking ? 2.4 : 0.55 + 0.7 * this.night.value;
+      rig.tailLightMaterial.emissiveIntensity = v.braking ? 5 : 0.7 + 1.5 * this.night.value;
       const driven = v.occupiedByPlayer || v.aiRole !== 'none';
-      rig.headlightMaterial.emissiveIntensity = 0.66 + (driven ? 2.6 * this.night.value : 0);
+      rig.headlightMaterial.emissiveIntensity = 0.66 + (driven ? 6 * this.night.value : 0);
       const mats = rig.flashMaterials.length > 0 ? rig.flashMaterials : [rig.paintMaterial];
       for (const mat of mats) {
         if (mat === rig.paintMaterial) {
@@ -1515,13 +1381,13 @@ export class TarazWorldEngine {
         const flash = Math.sin(this.sim.elapsedTime * 16) > 0;
         (rig.sirenBar.red.material as THREE.MeshStandardMaterial).emissiveIntensity = live
           ? flash
-            ? 3.2
+            ? 9
             : 0.3
           : 0;
         (rig.sirenBar.blue.material as THREE.MeshStandardMaterial).emissiveIntensity = live
           ? flash
             ? 0.3
-            : 3.2
+            : 9
           : 0;
       }
     }
@@ -1749,7 +1615,7 @@ export class TarazWorldEngine {
             : this.spareWalkers.findIndex((r) => r.root.name === key);
         rig =
           slot < 0
-            ? buildNpcCharacterMesh(npc.appearance, this.textures, !this.isSoftwareGl, npc.officer?.division)
+            ? buildNpcCharacterMesh(npc.appearance, this.textures, true, npc.officer?.division)
             : this.spareWalkers.splice(slot, 1)[0];
         rig.root.name = key;
         if (npc.routeId !== undefined) rig.root.scale.setScalar(0.91 + (npc.routeId % 7) * 0.024);
@@ -1992,39 +1858,33 @@ export class TarazWorldEngine {
     slot.life = maxLife;
     slot.maxLife = maxLife;
     slot.color.setHex(hexColor);
+    slot.hot = glows(hexColor);
+    slot.seed = Math.random();
   }
 
   private updateParticles(dt: number): void {
-    let anyDirty = false;
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      const p = this.particles[i];
+    this.puffs.begin();
+    for (const p of this.particles) {
       if (!p.active) continue;
-      anyDirty = true;
       p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
-        _mat4.makeTranslation(0, -50, 0);
-        this.particleMesh.setMatrixAt(i, _mat4);
         continue;
       }
+      // Smoke slows down, swells and thins out. Sparks fly on, fall and shrink.
+      const age = 1 - p.life / p.maxLife,
+        drag = Math.exp(-dt * (p.hot ? 1.2 : 3.2));
+      p.vx *= drag;
+      p.vz *= drag;
+      p.vy = p.vy * drag + (p.hot ? -7 : 0.9) * dt;
       p.x += p.vx * dt;
-      p.y += p.vy * dt;
+      p.y = Math.max(0.04, p.y + p.vy * dt);
       p.z += p.vz * dt;
-      const ratio = p.life / p.maxLife;
-      const s = p.scale * (0.4 + ratio * 0.9);
-      _vecA.set(p.x, p.y, p.z);
-      _scaleVec.set(s, s, s);
-      _quat.identity();
-      _mat4.compose(_vecA, _quat, _scaleVec);
-      this.particleMesh.setMatrixAt(i, _mat4);
-      this.particleMesh.setColorAt(i, p.color);
+      const size = p.hot ? p.scale * 0.55 * (1 - age * 0.75) : p.scale * (0.42 + 1.25 * Math.sqrt(age));
+      const fade = p.hot ? 1 - age * age : Math.min(1, age * 9) * (1 - age) ** 1.3;
+      this.puffs.add(p.x, p.y, p.z, size, p.color, fade, p.hot, p.seed);
     }
-    if (anyDirty) {
-      this.particleMesh.instanceMatrix.needsUpdate = true;
-      if (this.particleMesh.instanceColor) {
-        this.particleMesh.instanceColor.needsUpdate = true;
-      }
-    }
+    this.puffs.end(this.smokeLight);
   }
 
   // Sharp on high-density screens, and lowered in steps if the frame rate cannot hold.
@@ -2032,7 +1892,7 @@ export class TarazWorldEngine {
   private slowFor = 0;
   private pixelRatio(): number {
     if (this.isSoftwareGl) return 1;
-    return Math.max(0.6, Math.min(window.devicePixelRatio || 1, 1.75) * this.sharpness);
+    return Math.max(0.6, Math.min(window.devicePixelRatio || 1, TIERS[this.level].pixelRatio) * this.sharpness);
   }
   private frames = 0;
   private lastPace = 0;
@@ -2054,12 +1914,29 @@ export class TarazWorldEngine {
       // Fewer pixels did not help, so the limit is elsewhere. Give the sharpness back.
       this.sharpness /= 0.82;
       this.settled = true;
-    } else if (this.pixelRatio() <= 0.75) return;
-    else {
+      this.stepDown();
+      return;
+    } else if (this.pixelRatio() <= 0.75) {
+      this.stepDown();
+      return;
+    } else {
       this.lastPace = pace;
       this.sharpness *= 0.82;
     }
     this.renderer.setPixelRatio(this.pixelRatio());
+  }
+
+  /** In automatic mode a GPU that still struggles moves one tier down and is measured again. */
+  private stepDown(): void {
+    const next = this.choice === 'auto' ? lowerLevel(this.level) : null;
+    if (!next) {
+      this.settled = true;
+      return;
+    }
+    this.sharpness = 1;
+    this.lastPace = 0;
+    this.settled = false;
+    this.applyLevel(next);
   }
 
   private handleResize = (): void => {
@@ -2541,12 +2418,8 @@ export class TarazWorldEngine {
     this.camTarget.set(x + fx * 4, 1.5, z + fz * 4);
   }
   private clearParticles(): void {
-    _mat4.makeTranslation(0, -50, 0);
-    this.particles.forEach((p, i) => {
-      p.active = false;
-      this.particleMesh.setMatrixAt(i, _mat4);
-    });
-    this.particleMesh.instanceMatrix.needsUpdate = true;
+    for (const p of this.particles) p.active = false;
+    this.updateParticles(0);
   }
 
   public skipIntro(): void {
@@ -2761,59 +2634,49 @@ export class TarazWorldEngine {
   }
 
   private updateDayNightLighting(hours: number): void {
-    // 6..18 = daytime, 18..20 = Taraz sunset, 20..5 = night, 5..6 = dawn
-    const sunAngle = ((hours - 6) / 24) * Math.PI * 2;
-    const daylight = Math.max(0, Math.min(1, Math.sin(sunAngle) * 1.35 + 0.25));
-    const sunsetFactor =
-      hours >= 17 && hours <= 20.5
-        ? Math.sin(((hours - 17) / 3.5) * Math.PI)
-        : hours >= 5 && hours <= 7.5
-          ? Math.sin(((hours - 5) / 2.5) * Math.PI) * 0.8
-          : 0;
-
-    // Sky & Fog blend: Night (0x0c1626) -> Sunset (0xfd8654) -> Day (0xf1d2ac)
-    this.skyColor.setHex(0x354c76).lerp(_tmpColor.setHex(0xfbdfb0), daylight);
-    if (sunsetFactor > 0.05) {
-      this.skyColor.lerp(_tmpColor.setHex(0xfd8654), sunsetFactor * 0.73);
-    }
-    this.scene.background = this.skyColor;
-    if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.color.copy(this.skyColor);
-    }
-
-    // Update procedural atmospheric Sky dome solar arc
-    const elevationDeg = THREE.MathUtils.lerp(-5, 42, daylight);
-    const phi = THREE.MathUtils.degToRad(90 - elevationDeg);
-    const theta = THREE.MathUtils.degToRad(135 + ((hours - 6) / 24) * 180);
-    this.sunDir.setFromSphericalCoords(1, phi, theta);
-    this.night.value = 1 - THREE.MathUtils.smoothstep(daylight, 0.04, 0.49);
+    const look = lookAt(hours, this.look),
+      storm = this.storm(),
+      w = WEATHER[this.sim.street.weather.kind],
+      day = 1 - look.night;
+    // Azimuth is staged: the sun crosses on the side that lights the station front and the avenues.
+    const turn = THREE.MathUtils.degToRad(135 + ((hours - 6) / 24) * 180);
+    this.sunDir.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - look.sun), turn);
+    this.moonDir.setFromSphericalCoords(1, THREE.MathUtils.degToRad(50), turn + 1.1);
+    // Sun and moon change over while the key light is dark.
+    const sunUp = look.sun > -4.01 && look.night < 0.805;
+    this.keyDir.setFromSphericalCoords(
+      1,
+      THREE.MathUtils.degToRad(sunUp ? 90 - Math.max(8, look.sun) : 50),
+      sunUp ? turn : turn + 1.1
+    );
+    this.skyColor.setRGB(...look.horizon);
+    this.sunLight.color.setRGB(...look.key);
+    this.hemiLight.color.setRGB(...look.sky);
+    this.hemiLight.groundColor.setRGB(...look.ground);
+    const dim = 1 - (1 - w.dim) * storm;
+    this.sunLight.intensity = look.power * (1 - storm * 0.55) * dim * dim;
+    this.hemiLight.intensity = look.fill * (dim + 0.3 * storm);
+    this.scene.environmentIntensity = look.env * (1 - 0.35 * storm);
+    // A cool edge from behind keeps people and cars readable against the ground.
+    this.rimLight.color.setRGB(...look.sky);
+    this.rimLight.intensity = 0.28 + 0.34 * day;
+    if (storm > 0) this.skyColor.lerp(_tmpColor.setHex(w.tint).multiplyScalar(0.05 + day * 0.72), storm * 0.85);
+    (this.scene.background as THREE.Color).copy(this.skyColor);
+    this.scene.fog?.color.copy(this.skyColor);
+    this.smokeLight
+      .copy(this.hemiLight.color)
+      .multiplyScalar(this.hemiLight.intensity * 0.6)
+      .add(_tmpColor.copy(this.sunLight.color).multiplyScalar(this.sunLight.intensity * 0.22));
+    this.night.value = look.night;
     landmarkNight(this.night.value);
-    this.sky.day.value = daylight;
-    this.sky.dusk.value = sunsetFactor;
-    this.scene.environmentIntensity = 0.071 + daylight * 0.33 + sunsetFactor * 0.11;
-    this.sunLight.intensity = 0.28 + daylight * 2.04 + sunsetFactor * 1.07;
-    this.sunLight.color.setHex(0x8fa8d6).lerp(_tmpColor.setHex(0xffcd86), daylight);
-    if (sunsetFactor > 0.05) {
-      this.sunLight.color.lerp(_tmpColor.setHex(0xff782d), sunsetFactor * 0.7);
-    }
-    this.hemiLight.color.setHex(0x879ed9).lerp(_tmpColor.setHex(0xffefd7), daylight);
-    this.hemiLight.intensity = 0.51 + daylight * 0.74 + sunsetFactor * 0.34;
-    this.rimLight.intensity = 0.15 + daylight * 0.31;
-    const storm = this.storm();
-    if (storm > 0) {
-      const w = WEATHER[this.sim.street.weather.kind],
-        dim = 1 - (1 - w.dim) * storm;
-      this.sunLight.intensity *= dim * dim;
-      this.hemiLight.intensity *= dim + 0.12 * storm;
-      _tmpColor.setHex(w.tint).multiplyScalar(0.1 + daylight * 0.78);
-      this.skyColor.lerp(_tmpColor, storm * 0.85);
-      (this.scene.background as THREE.Color).copy(this.skyColor);
-      this.scene.fog?.color.copy(this.skyColor);
-    }
-    this.sky.cover.value = storm;
-    if (this.streetlightBulbMat) {
-      this.streetlightBulbMat.emissiveIntensity = daylight < 0.45 ? 2.6 : 0.75;
-    }
+    this.streetlightBulbMat.emissiveIntensity = 0.2 + this.night.value * 7;
+    const roof = this.sim.phase === 'playing' && currentRoom(this.sim.player);
+    air.set(
+      this.night.value,
+      w === WEATHER.rain && !roof ? storm : 0,
+      w === WEATHER.snow && !roof ? storm : 0,
+      this.windTimeUniform.value
+    );
   }
 
   private tick = (): void => {
@@ -2824,14 +2687,12 @@ export class TarazWorldEngine {
     }
     const now = performance.now();
     const rawDt = (now - this.lastTimeMs) / 1000;
+    this.meter.frame(rawDt);
     this.lastTimeMs = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     if (this.sim.phase === 'playing') this.balanceResolution(rawDt);
 
-    // Animate Talas River specular flow + tree canopy GPU wind sway
-    this.textures.waterRippleMap.offset.y = (this.textures.waterRippleMap.offset.y + dt * 0.14) % 1;
-    this.textures.waterBump.offset.y = (this.textures.waterBump.offset.y + dt * 0.21) % 1;
-    this.textures.waterBump.offset.x = (this.textures.waterBump.offset.x + dt * 0.03) % 1;
+    // One clock drives the river, the trees, the grass and the clouds.
     this.windTimeUniform.value += dt;
     this.updateDayNightLighting(this.sim.phase === 'title' ? 16.6 : this.sim.timeOfDayHours);
 
@@ -3444,17 +3305,7 @@ export class TarazWorldEngine {
         this.camera.rotation.z += _euler.z;
       }
 
-      // Move sun shadow frustum snapped to shadow-map texel grid (prevents edge shimmer)
-      const texelSize = (72 * 2) / (this.isSoftwareGl ? 1024 : 2048);
-      const snapX = Math.round(this.sim.player.x / texelSize) * texelSize;
-      const snapZ = Math.round(this.sim.player.z / texelSize) * texelSize;
-      this.sunLight.position.set(
-        snapX + this.sunDir.x * 165,
-        Math.max(48, this.sunDir.y * 195),
-        snapZ + this.sunDir.z * 165
-      );
-      this.sunLight.target.position.set(snapX, 0, snapZ);
-      this.rimLight.position.set(snapX - 95, 70, snapZ - 110);
+      this.aimSun(this.sim.player.x, this.sim.player.z);
 
       // Throttled HUD snapshot (~10Hz)
       this.hudThrottleAccum += dt;
@@ -3490,7 +3341,11 @@ export class TarazWorldEngine {
     this.audio.dispose();
     this.textures.dispose();
     this.sky.dispose();
-    this.envRT.dispose();
+    this.probe.dispose();
+    this.post.dispose();
+    this.surfaces.dispose();
+    this.meter.dispose();
+    landTexture.dispose();
 
     this.scene.traverse((obj) => {
       const mesh = obj as THREE.Mesh;

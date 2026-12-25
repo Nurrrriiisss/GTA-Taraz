@@ -36,6 +36,8 @@ export function headlightPool(realLamp: boolean) {
   // Row zero of the texture sits at the bumper and the last row far ahead, along +Z.
   const plane = new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).rotateY(Math.PI).translate(0, 0, 0.5);
   const material = new T.MeshBasicMaterial({
+    // Light adds up in linear space here, so a little goes a long way.
+    color: new T.Color(0.42, 0.36, 0.26),
     map: beamTexture(),
     transparent: true,
     blending: T.AdditiveBlending,

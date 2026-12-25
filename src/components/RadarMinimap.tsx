@@ -27,8 +27,8 @@ export function RadarMinimap({ hud, onOpenMap }: RadarMinimapProps) {
 
     ctx.clearRect(0, 0, size, size);
 
-    // Classic Silk Road light gray/concrete city terrain base
-    ctx.fillStyle = '#c5cad1';
+    // Night indigo behind the edge of the map
+    ctx.fillStyle = '#1b2140';
     ctx.fillRect(0, 0, size, size);
 
     ctx.save();

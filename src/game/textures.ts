@@ -1,23 +1,13 @@
 import * as THREE from 'three';
 
 export interface ProceduralTextureSet {
-  asphaltMap: THREE.CanvasTexture;
-  asphaltBump: THREE.CanvasTexture;
-  asphaltRoughness: THREE.CanvasTexture;
-  sidewalkMap: THREE.CanvasTexture;
   terracottaBrickMap: THREE.CanvasTexture;
   terracottaBump: THREE.CanvasTexture;
   facadeMap: THREE.CanvasTexture;
   facadeBump: THREE.CanvasTexture;
   facadeRoughness: THREE.CanvasTexture;
-  steppeGroundMap: THREE.CanvasTexture;
-  parkGrassMap: THREE.CanvasTexture;
-  grassBump: THREE.CanvasTexture;
   barkMap: THREE.CanvasTexture;
-  fabricBump: THREE.CanvasTexture;
   contactShadowMap: THREE.CanvasTexture;
-  waterRippleMap: THREE.CanvasTexture;
-  waterBump: THREE.CanvasTexture;
   trainLiveryMap: THREE.CanvasTexture;
 
   faceHappyMap: THREE.CanvasTexture;
@@ -228,131 +218,9 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
   return [c, ctx];
 }
 
+/** Painted maps for models. Streets, lawns, walls and water are drawn in render/. */
 export function createProceduralTextures(maxAnisotropy: number): ProceduralTextureSet {
   const rand = seededRand(20260711);
-
-  // 1. Realistic Seamless Bituminous Asphalt Road Albedo, Bump & Roughness
-  const [asphC, asphCtx] = makeCanvas(512, 512);
-  asphCtx.fillStyle = '#454548';
-  asphCtx.fillRect(0, 0, 512, 512);
-  // Subtle organic tonal variation patches (isotropic)
-  for (let i = 0; i < 65; i++) {
-    const px = rand() * 512;
-    const py = rand() * 512;
-    const pr = 14 + rand() * 28;
-    const g = asphCtx.createRadialGradient(px, py, 2, px, py, pr);
-    const dark = rand() > 0.5;
-    g.addColorStop(0, dark ? 'rgba(14, 16, 20, 0.14)' : 'rgba(54, 60, 68, 0.12)');
-    g.addColorStop(1, 'rgba(37, 41, 48, 0)');
-    asphCtx.fillStyle = g;
-    asphCtx.beginPath();
-    asphCtx.arc(px, py, pr, 0, Math.PI * 2);
-    asphCtx.fill();
-  }
-  for (let i = 0; i < 16000; i++) {
-    const x = rand() * 512;
-    const y = rand() * 512;
-    const v = 26 + Math.floor(rand() * 34);
-    asphCtx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
-    asphCtx.fillRect(x, y, rand() > 0.72 ? 2 : 1.4, rand() > 0.72 ? 2 : 1.4);
-  }
-  // Subtle weathered tar hairline seams
-  asphCtx.strokeStyle = 'rgba(14, 16, 20, 0.28)';
-  asphCtx.lineWidth = 1.2;
-  for (let i = 0; i < 6; i++) {
-    const sy = rand() * 512;
-    asphCtx.beginPath();
-    asphCtx.moveTo(0, sy);
-    asphCtx.bezierCurveTo(170, sy + (rand() - 0.5) * 16, 340, sy + (rand() - 0.5) * 16, 512, sy);
-    asphCtx.stroke();
-  }
-
-  // Longitudinal wheel wear and dusty verges. The texture spans the full width of each street.
-  for (const [center, width, shade] of [
-    [0.01, 0.12, '#cca77778'],
-    [0.99, 0.12, '#cca77778'],
-    [0.32, 0.081, '#1a171638'],
-    [0.68, 0.081, '#1a171638'],
-    [0.155, 0.05, '#1e191922'],
-    [0.845, 0.05, '#1e191922'],
-  ] as const) {
-    const edge = asphCtx.createLinearGradient((center - width) * 512, 0, (center + width) * 512, 0);
-    edge.addColorStop(0, '#34292000');
-    edge.addColorStop(0.5, shade);
-    edge.addColorStop(1, '#34292000');
-    asphCtx.fillStyle = edge;
-    asphCtx.fillRect(0, 0, 512, 512);
-  }
-  const grit = seededRand(610);
-  for (let i = 0; i < 285; i++) {
-    const x = grit() ** 2 * 36;
-    asphCtx.fillStyle = grit() > 0.4 ? '#ceb08062' : '#211e1966';
-    asphCtx.fillRect(grit() < 0.5 ? x : 510 - x, grit() * 512, 1 + grit() * 3, 2 + grit() * 8);
-  }
-  const asphaltMap = paintTexture(asphC);
-  asphaltMap.colorSpace = THREE.SRGBColorSpace;
-  asphaltMap.wrapS = THREE.RepeatWrapping;
-  asphaltMap.wrapT = THREE.RepeatWrapping;
-  asphaltMap.anisotropy = maxAnisotropy;
-
-  // Asphalt Bump
-  const [bumpC, bumpCtx] = makeCanvas(256, 256);
-  bumpCtx.fillStyle = '#808080';
-  bumpCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 7000; i++) {
-    const v = 78 + Math.floor(rand() * 98);
-    bumpCtx.fillStyle = `rgb(${v},${v},${v})`;
-    bumpCtx.fillRect(rand() * 256, rand() * 256, 2, 2);
-  }
-  const asphaltBump = paintTexture(bumpC);
-  asphaltBump.wrapS = THREE.RepeatWrapping;
-  asphaltBump.wrapT = THREE.RepeatWrapping;
-
-  // Asphalt Roughness (isotropic micro-aggregate roughness variation)
-  const [asphRC, asphRCtx] = makeCanvas(256, 256);
-  asphRCtx.fillStyle = '#cfcfcf';
-  asphRCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 4500; i++) {
-    const v = 162 + Math.floor(rand() * 72);
-    asphRCtx.fillStyle = `rgba(${v},${v},${v},0.45)`;
-    asphRCtx.fillRect(rand() * 256, rand() * 256, 2, 2);
-  }
-  const asphaltRoughness = paintTexture(asphRC);
-  asphaltRoughness.wrapS = THREE.RepeatWrapping;
-  asphaltRoughness.wrapT = THREE.RepeatWrapping;
-
-  // 2. Architectural Sidewalk Pavers
-  const [swC, swCtx] = makeCanvas(256, 256);
-  swCtx.fillStyle = '#9b9282';
-  swCtx.fillRect(0, 0, 256, 256);
-  for (let y = 0; y < 256; y += 32) {
-    for (let x = 0; x < 256; x += 32) {
-      const jitter = Math.floor((rand() - 0.5) * 10);
-      const shade = 142 + (((x + y) / 32) % 2) * 9 + jitter;
-      swCtx.fillStyle = `rgb(${shade + 7}, ${shade}, ${shade - 13})`;
-      swCtx.fillRect(x + 1, y + 1, 30, 30);
-    }
-  }
-  swCtx.strokeStyle = '#6f6759';
-  swCtx.lineWidth = 2;
-  for (let x = 0; x <= 256; x += 32) {
-    swCtx.beginPath();
-    swCtx.moveTo(x, 0);
-    swCtx.lineTo(x, 256);
-    swCtx.stroke();
-  }
-  for (let y = 0; y <= 256; y += 32) {
-    swCtx.beginPath();
-    swCtx.moveTo(0, y);
-    swCtx.lineTo(256, y);
-    swCtx.stroke();
-  }
-  const sidewalkMap = paintTexture(swC);
-  sidewalkMap.colorSpace = THREE.SRGBColorSpace;
-  sidewalkMap.wrapS = THREE.RepeatWrapping;
-  sidewalkMap.wrapT = THREE.RepeatWrapping;
-  sidewalkMap.repeat.set(40, 40);
-  sidewalkMap.anisotropy = maxAnisotropy;
 
   // 3. Silk Road Terracotta Brick Pattern + Bump
   const [brC, brCtx] = makeCanvas(256, 256);
@@ -476,58 +344,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   facadeRoughness.wrapS = THREE.RepeatWrapping;
   facadeRoughness.wrapT = THREE.RepeatWrapping;
 
-  // 5. Central Asian Steppe Ground + Lush Park Grass Turf + Grass Bump
-  const [stC, stCtx] = makeCanvas(512, 512);
-  stCtx.fillStyle = '#828a5e';
-  stCtx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 8000; i++) {
-    const x = rand() * 512;
-    const y = rand() * 512;
-    const g = 112 + Math.floor(rand() * 44);
-    stCtx.fillStyle = `rgb(${Math.round(g * 0.94)}, ${g}, ${Math.round(g * 0.63)})`;
-    stCtx.fillRect(x, y, 3, 3);
-  }
-  const steppeGroundMap = paintTexture(stC);
-  steppeGroundMap.colorSpace = THREE.SRGBColorSpace;
-  steppeGroundMap.wrapS = THREE.RepeatWrapping;
-  steppeGroundMap.wrapT = THREE.RepeatWrapping;
-  steppeGroundMap.repeat.set(36, 36);
-  steppeGroundMap.anisotropy = maxAnisotropy;
-
-  const [pgC, pgCtx] = makeCanvas(256, 256);
-  const [gbC, gbCtx] = makeCanvas(256, 256);
-  pgCtx.fillStyle = '#476e37';
-  pgCtx.fillRect(0, 0, 256, 256);
-  gbCtx.fillStyle = '#787878';
-  gbCtx.fillRect(0, 0, 256, 256);
-  // Subtle manicured lawn striping
-  pgCtx.fillStyle = 'rgba(88, 132, 62, 0.24)';
-  for (let sx = 0; sx < 256; sx += 64) {
-    pgCtx.fillRect(sx, 0, 32, 256);
-  }
-  for (let i = 0; i < 4500; i++) {
-    const x = rand() * 256;
-    const y = rand() * 256;
-    const g = 88 + Math.floor(rand() * 52);
-    pgCtx.fillStyle = `rgb(${Math.round(g * 0.56)}, ${g}, ${Math.round(g * 0.42)})`;
-    pgCtx.fillRect(x, y, 2, 3);
-    const bv = 95 + Math.floor(rand() * 110);
-    gbCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-    gbCtx.fillRect(x, y, 2, 2);
-  }
-  const parkGrassMap = paintTexture(pgC);
-  parkGrassMap.colorSpace = THREE.SRGBColorSpace;
-  parkGrassMap.wrapS = THREE.RepeatWrapping;
-  parkGrassMap.wrapT = THREE.RepeatWrapping;
-  parkGrassMap.repeat.set(16, 16);
-  parkGrassMap.anisotropy = maxAnisotropy;
-
-  const grassBump = paintTexture(gbC);
-  grassBump.wrapS = THREE.RepeatWrapping;
-  grassBump.wrapT = THREE.RepeatWrapping;
-  grassBump.repeat.set(16, 16);
-
-  // 6. Tree Bark & Woven Clothing Fabric Bump (for Meshy-City character textiles)
+  // 6. Tree Bark
   const [bkC, bkCtx] = makeCanvas(128, 256);
   bkCtx.fillStyle = '#4e3929';
   bkCtx.fillRect(0, 0, 128, 256);
@@ -544,21 +361,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   barkMap.wrapS = THREE.RepeatWrapping;
   barkMap.wrapT = THREE.RepeatWrapping;
 
-  const [fbC, fbCtx] = makeCanvas(128, 128);
-  fbCtx.fillStyle = '#808080';
-  fbCtx.fillRect(0, 0, 128, 128);
-  for (let y = 0; y < 128; y += 2) {
-    for (let x = 0; x < 128; x += 2) {
-      const v = ((x + y) % 4 === 0 ? 150 : 108) + Math.floor((rand() - 0.5) * 18);
-      fbCtx.fillStyle = `rgb(${v},${v},${v})`;
-      fbCtx.fillRect(x, y, 2, 2);
-    }
-  }
-  const fabricBump = paintTexture(fbC);
-  fabricBump.wrapS = THREE.RepeatWrapping;
-  fabricBump.wrapT = THREE.RepeatWrapping;
-  fabricBump.repeat.set(4, 4);
-
   // 7. Radial Contact Shadow Disc
   const [csC, csCtx] = makeCanvas(128, 128);
   const grad = csCtx.createRadialGradient(64, 64, 10, 64, 64, 62);
@@ -568,38 +370,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   csCtx.fillStyle = grad;
   csCtx.fillRect(0, 0, 128, 128);
   const contactShadowMap = paintTexture(csC);
-
-  // 8. Talas River Water Albedo & Dynamic Specular Wave Bump
-  const [waC, waCtx] = makeCanvas(256, 256);
-  const [wbC, wbCtx] = makeCanvas(256, 256);
-  const waterGrad = waCtx.createLinearGradient(0, 0, 256, 0);
-  waterGrad.addColorStop(0, '#1e5866');
-  waterGrad.addColorStop(0.5, '#2b7382');
-  waterGrad.addColorStop(1, '#1e5866');
-  waCtx.fillStyle = waterGrad;
-  waCtx.fillRect(0, 0, 256, 256);
-  wbCtx.fillStyle = '#808080';
-  wbCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 650; i++) {
-    const rx = rand() * 256;
-    const ry = rand() * 256;
-    const rw = 14 + rand() * 34;
-    waCtx.fillStyle = i % 2 === 0 ? 'rgba(138, 218, 226, 0.14)' : 'rgba(16, 56, 66, 0.20)';
-    waCtx.fillRect(rx, ry, rw, 2);
-    const bv = i % 2 === 0 ? 185 : 75;
-    wbCtx.fillStyle = `rgba(${bv},${bv},${bv},0.55)`;
-    wbCtx.fillRect(rx, ry, rw, 2.5);
-  }
-  const waterRippleMap = paintTexture(waC);
-  waterRippleMap.colorSpace = THREE.SRGBColorSpace;
-  waterRippleMap.wrapS = THREE.RepeatWrapping;
-  waterRippleMap.wrapT = THREE.RepeatWrapping;
-  waterRippleMap.repeat.set(78, 135);
-
-  const waterBump = paintTexture(wbC);
-  waterBump.wrapS = THREE.RepeatWrapping;
-  waterBump.wrapT = THREE.RepeatWrapping;
-  waterBump.repeat.set(120, 192);
 
   // 10. Kazakhstan Temir Zholy (KTZ) Express Train Livery
   const [trC, trCtx] = makeCanvas(512, 128);
@@ -627,23 +397,13 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const faceCalmMap = createFaceMoodTexture('calm');
 
   return {
-    asphaltMap,
-    asphaltBump,
-    asphaltRoughness,
-    sidewalkMap,
     terracottaBrickMap,
     terracottaBump,
     facadeMap,
     facadeBump,
     facadeRoughness,
-    steppeGroundMap,
-    parkGrassMap,
-    grassBump,
     barkMap,
-    fabricBump,
     contactShadowMap,
-    waterRippleMap,
-    waterBump,
     trainLiveryMap,
 
     faceHappyMap,
@@ -651,23 +411,13 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     faceExcitedMap,
     faceCalmMap,
     dispose: () => {
-      asphaltMap.dispose();
-      asphaltBump.dispose();
-      asphaltRoughness.dispose();
-      sidewalkMap.dispose();
       terracottaBrickMap.dispose();
       terracottaBump.dispose();
       facadeMap.dispose();
       facadeBump.dispose();
       facadeRoughness.dispose();
-      steppeGroundMap.dispose();
-      parkGrassMap.dispose();
-      grassBump.dispose();
       barkMap.dispose();
-      fabricBump.dispose();
       contactShadowMap.dispose();
-      waterRippleMap.dispose();
-      waterBump.dispose();
       trainLiveryMap.dispose();
 
       faceHappyMap.dispose();
@@ -678,7 +428,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   };
 }
 
-// Use the full painted source, including the road textures.
 export function paintTexture(src: HTMLCanvasElement) {
   const tex = new THREE.CanvasTexture(src);
   tex.magFilter = THREE.LinearFilter;

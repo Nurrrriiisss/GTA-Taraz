@@ -348,6 +348,8 @@ export default function App() {
             setMissionsOpen(true);
           }}
           radio={engineRef.current!.radio}
+          graphics={() => engineRef.current!.graphics()}
+          onGraphics={(choice) => engineRef.current!.setGraphics(choice)}
           onResume={handleResume}
           onRestart={handleRestart}
           onTitle={handleReturnToTitle}

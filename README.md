@@ -3,7 +3,7 @@
 
 ![Weapons, crew wars, shops, bikes, parachute and weather](screenshots/features.jpg)
 
-[Русская версия](README-RU.md) · [How the map matches the real city](MAP.md)
+[Русская версия](README-RU.md) · [How the map matches the real city](MAP.md) · [Graphics and art direction](ART.md)
 
 ## Play
 
@@ -19,6 +19,12 @@ npm run dev       # play at http://localhost:3000
 npm test          # automatic tests
 npm run release   # one-file game in dist/Taraz-Explorer.html
 ```
+
+## Graphics
+
+![Before on the left, after on the right](screenshots/graphics.jpg)
+
+The game picks a quality tier for your GPU and lowers it if frames get slow. Change it under **Esc → Параметры → Графика**. Colours, modules, performance budgets and the asset manifest are in [ART.md](ART.md).
 
 ## Drive Route 08
 

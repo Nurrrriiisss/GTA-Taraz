@@ -24,6 +24,7 @@ import {
 import { CrewPage } from './StreetLife';
 import type { HudSnapshot } from '../game/types';
 import type { Radio } from '../game/radio';
+import type { Choice, Level } from '../game/render/quality';
 import portrait from './cover.webp?inline';
 import lights from './lights.webp?inline';
 import station from './station.webp?inline';
@@ -43,6 +44,14 @@ type Props = {
   onLoad: () => boolean;
   radio: Radio;
   onCheat: (code: string) => boolean;
+  graphics: () => { choice: Choice; level: Level };
+  onGraphics: (choice: Choice) => void;
+};
+const LEVELS: Record<Choice, string> = {
+  auto: 'Авто',
+  low: 'Низкая',
+  medium: 'Средняя',
+  high: 'Высокая',
 };
 const items = [
   ['missions', 'Задания', ListChecks],
@@ -198,6 +207,7 @@ function Options(p: Props) {
   const { hud } = p;
   const [msg, report] = useState('');
   const [confirm, ask] = useState<null | 'restart' | 'title'>(null);
+  const [picture, setPicture] = useState(p.graphics);
   return (
     <div className="deck">
       <div>
@@ -232,6 +242,26 @@ function Options(p: Props) {
           </>
         )}
         <p role="status">{msg}</p>
+        <h3>Графика</h3>
+        <div className="levels" role="group" aria-label="Качество графики">
+          {(Object.keys(LEVELS) as Choice[]).map((choice) => (
+            <button
+              key={choice}
+              data-testid={'gfx-' + choice}
+              aria-pressed={picture.choice === choice}
+              onClick={() => {
+                p.onGraphics(choice);
+                setPicture(p.graphics());
+              }}
+            >
+              {LEVELS[choice]}
+            </button>
+          ))}
+        </div>
+        <p>
+          Сейчас: {LEVELS[picture.level].toLowerCase()}. «Авто» подбирает качество под видеокарту и снижает его, если
+          игра тормозит.
+        </p>
       </div>
       <div>
         <h3>Статистика</h3>

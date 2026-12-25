@@ -1,0 +1,10 @@
+[out:json][timeout:120][bbox:42.855,71.32,42.937,71.45];
+(way[highway~"^(primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|trunk|residential|unclassified|living_street)$"];
+way[waterway=river];
+way[railway=rail];
+way[building];
+way[leisure=park];
+way[natural=water];
+nwr[name][highway!~"."];
+);
+out geom;

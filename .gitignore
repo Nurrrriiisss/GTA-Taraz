@@ -1,0 +1,16 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Local radio recordings
+audio/*.mp3
+
+# Commercial recordings for private play-testing. Never publish them.
+src/game/music/temporary/
+src/game/arrival.mp3
+Taraz-Explorer-Road-to-Taraz.html

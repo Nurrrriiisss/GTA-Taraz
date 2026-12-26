@@ -38,14 +38,15 @@ float tzFarLight(vec3 w,vec3 n){
 }
 float getShadow(sampler2DShadow map,vec2 size,float intensity,float bias,float radius,vec4 coord){
   float sunny=dot(tzN,uSun);
+  bool needed=true;
   #if !defined( TZ_SSS ) && !defined( TZ_SKIN )
     // Faces turned away from the light are dark already.
-    if(sunny<-.12)return 1.;
+    needed=sunny>-.12;
   #endif
   vec3 c=coord.xyz/coord.w;
   vec2 e=abs(c.xy-.5);
   float blend=smoothstep(.43,.495,max(e.x,e.y)),lit=1.;
-  if(blend<1.&&c.z<1.){
+  if(needed&&blend<1.&&c.z<1.){
     if(uShadowInfo.x<.5)lit=getShadowPlain(map,size,1.,bias,radius,coord);
     else{
       c.z+=bias;
@@ -68,7 +69,9 @@ float getShadow(sampler2DShadow map,vec2 size,float intensity,float bias,float r
       if(deep)lit=0.;
       else if(count>.5){
         float gap=(c.z-sum/count)*uShadowInfo.y;
-        float wide=clamp(gap*.05,.03,.9)*metre;
+        // A close-up shot covers a small patch, and its shadows stay crisp to match.
+        float zoom=min(1.,uShadowInfo.z/84.);
+        float wide=clamp(gap*.05,.03*zoom,.9*zoom)*metre;
         lit=0.;
         for(int i=0;i<TAPS;i++){
           vec2 o=vogelDiskSample(i,TAPS,spin)*wide;
@@ -78,8 +81,12 @@ float getShadow(sampler2DShadow map,vec2 size,float intensity,float bias,float r
       }
     }
   }
-  if(blend>0.)lit=mix(lit,tzFarLight(tzW,tzN),blend);
-  return mix(1.,lit*tzCloudLight(tzW),intensity);
+  if(needed&&blend>0.)lit=mix(lit,tzFarLight(tzW,tzN),blend);
+  // Pixels are shaded in blocks of four, each with its own pattern of samples. Averaging the
+  // block through its derivatives is free and hides the pattern.
+  vec2 half_=mod(floor(gl_FragCoord.xy),2.)-.5;
+  lit-=dFdx(lit)*half_.x;lit-=dFdy(lit)*half_.y;
+  return mix(1.,clamp(lit,0.,1.)*tzCloudLight(tzW),intensity);
 }
 #endif
 `;
@@ -103,6 +110,9 @@ export class SunShadows {
   readonly farMatrix = new T.Matrix4();
   readonly farMap: T.WebGLRenderTarget;
   hz: T.Texture | null = null;
+  /** Work of the last update. */
+  calls = 0;
+  triangles = 0;
   private farCamera = new T.OrthographicCamera(-1, 1, 1, -1, 10, 1500);
   private farAt = new T.Vector3(1e9, 0, 0);
   private farDir = new T.Vector3();
@@ -199,12 +209,21 @@ export class SunShadows {
     this.farMap.setSize(size, size);
     this.farAt.x = 1e9;
   }
+  /** Half the side of the sharp map in metres. Close-ups of small things need a small one. */
+  setReach(d = this.tier.shadowReach || 40) {
+    const c = this.light.shadow.camera;
+    if (c.right === d) return;
+    c.left = c.bottom = -d;
+    c.right = c.top = d;
+    c.updateProjectionMatrix();
+    this.info.z = d * 2;
+  }
   /** Point the light at a place, snapped to whole texels so edges do not crawl. */
-  aim(x: number, z: number, dir: T.Vector3) {
-    const texel = this.tier.shadow ? (this.tier.shadowReach * 2) / this.tier.shadow : 0.1;
+  aim(x: number, z: number, dir: T.Vector3, y = 0) {
+    const texel = this.tier.shadow ? this.info.z / this.tier.shadow : 0.1;
     // Snap in the plane of the map. World axes would still slide under a turning sun.
     _turn.lookAt(dir, _origin, T.Object3D.DEFAULT_UP);
-    const at = this.light.target.position.set(x, 0, z);
+    const at = this.light.target.position.set(x, y, z);
     for (const axis of [0, 1]) {
       _axis.setFromMatrixColumn(_turn, axis);
       const along = at.dot(_axis);
@@ -223,6 +242,7 @@ export class SunShadows {
    * @param show makes the static casters within a radius visible and returns the undo.
    */
   update(scene: T.Scene, focus: T.Vector3, dir: T.Vector3, show: (at: T.Vector3, r: number) => () => void) {
+    this.calls = this.triangles = 0;
     if (!this.tier.shadow) return;
     const r = this.renderer,
       keep = r.getRenderTarget();
@@ -230,6 +250,7 @@ export class SunShadows {
     r.shadowMap.needsUpdate = true;
     r.setRenderTarget(this.tiny);
     r.render(scene, this.lightsOnly);
+    this.count();
     this.nearMatrix.value.copy(this.light.shadow.matrix);
     const auto = scene.matrixWorldAutoUpdate;
     scene.matrixWorldAutoUpdate = false;
@@ -249,6 +270,10 @@ export class SunShadows {
       r.render(this.stage, this.flat);
     }
     r.setRenderTarget(keep);
+  }
+  private count() {
+    this.calls += this.renderer.info.render.calls;
+    this.triangles += this.renderer.info.render.triangles;
   }
   private drawFar(
     scene: T.Scene,
@@ -281,6 +306,7 @@ export class SunShadows {
     r.setRenderTarget(this.farMap);
     r.clear();
     r.render(scene, c);
+    this.count();
     scene.overrideMaterial = override;
     scene.background = background;
     undo();

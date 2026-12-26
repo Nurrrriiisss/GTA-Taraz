@@ -35,7 +35,7 @@ export interface Picture {
   speed: number;
   still: number;
   film?: Lens | null;
-  /** 1 fades the picture to black. */
+  /** 1 fades the picture to black, -1 to white. */
   dark?: number;
 }
 
@@ -183,6 +183,7 @@ export class Post {
       /* glsl */ `${DEPTH}${PARS}
       uniform mat4 uCamera;uniform sampler2DShadow uNearShadow;uniform sampler2DShadow uFarShadow;
       uniform mat4 uNearMatrix;uniform mat4 uFarMatrix;uniform vec4 uShadowInfo;uniform vec3 uMist;uniform float uShaded;
+      uniform vec4 uBeam;uniform vec4 uBeamDir;uniform vec3 uBeamColor;
       float henyey(float c,float g){return (1.-g*g)/(12.566*pow(max(1e-3,1.+g*g-2.*g*c),1.5));}
       float sunAt(vec3 p){
         vec3 c=(uNearMatrix*vec4(p,1.)).xyz;vec2 e=abs(c.xy-.5);
@@ -210,6 +211,11 @@ export class Post {
             // Cones of light hang under the street lamps.
             float pool=textureLod(uLand,(p.xz-uLandRect.xy)*uLandRect.zw,0.).b;
             glow+=uLampColor*pow(pool,mix(1.8,9.,clamp(p.y/6.2,0.,1.)))*smoothstep(7.3,5.9,p.y)*uAir.x*.16;
+          }
+          if(uBeam.w>0.){
+            // The beam of a headlight: bright along its axis, and thinning with the distance.
+            vec3 to=p-uBeam.xyz;float far=length(to),c=dot(to,uBeamDir.xyz)/max(.01,far);
+            glow+=uBeamColor*smoothstep(uBeamDir.w,mix(uBeamDir.w,1.,.8),c)*max(0.,1.-far/uBeam.w)/(1.+far*far*.004);
           }
           float stay=exp(-density*dt);
           light+=glow*pass_*(1.-stay);pass_*=stay;
@@ -245,10 +251,11 @@ export class Post {
       /* glsl */ `uniform sampler2D map;uniform vec2 texel;
       void main(){
         vec4 c=texture2D(map,v);float mine=abs(c.a*2.-1.);
-        float turn=fract(52.9829*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))))*6.283;
+        // Four turned patterns in a square of pixels. The last pass averages them again.
+        vec2 odd=mod(floor(gl_FragCoord.xy),2.);float turn=(odd.x+odd.y*2.)*.0524;
         vec3 sum=c.rgb*.2;float w=.2,cover=mine;
-        for(int i=0;i<30;i++){
-          float r=sqrt((float(i)+.5)/30.),a=turn+float(i)*2.39996;
+        for(int i=0;i<34;i++){
+          float r=sqrt((float(i)+.5)/34.),a=turn+float(i)*2.39996;
           vec4 s=texture2D(map,v+vec2(cos(a),sin(a))*r*texel*RADIUS);
           float far=s.a*2.-1.,size=abs(far);
           // A point spreads its light only as far as its own disc, and never over what is in front.
@@ -354,7 +361,10 @@ export class Post {
           for(int i=1;i<7;i++)c+=texture2D(map,v-path*(float(i)+j-.5)/6.).rgb;
           c/=7.;
         }
-        if(film>.001){vec4 s=texture2D(soft,v);c=mix(c,s.rgb,smoothstep(.04,.3,s.a));}
+        if(film>.001){
+          vec4 s=.25*(texture2D(soft,v+texel)+texture2D(soft,v-texel)+texture2D(soft,v+vec2(texel.x,-texel.y))+texture2D(soft,v+vec2(-texel.x,texel.y)));
+          c=mix(c,s.rgb,smoothstep(.04,.3,s.a));
+        }
         c=max(c,0.);
         vec3 ray=view(v,1.);float sky=step(range.y*.98,z);
         // Shade leans to indigo, never to black. Bright surfaces are in the sun and keep more of theirs.
@@ -374,7 +384,7 @@ export class Post {
         c=max(mix(vec3(l),c,1.24-.2*cover-.2*night),0.);
         vec2 q=v-.5;
         c*=1.-dot(q,q)*.44;
-        c*=1.-dark;
+        c=mix(c,vec3(1.,.97,.9)*step(dark,0.),abs(dark));
         c=mix(c*12.92,1.055*pow(max(c,1e-5),vec3(1./2.4))-.055,step(.0031308,c));
         // A little grain stops the evening sky from banding.
         c+=(fract(sin(dot(gl_FragCoord.xy+fract(time)*61.,vec2(12.9898,78.233)))*43758.5453)-.5)*(.006+.012*film);
@@ -437,7 +447,7 @@ export class Post {
     this.finish.uniforms.texel.value.set(1 / x, 1 / y);
     this.finish.uniforms.fogTexel.value.set(1 / this.fogA.width, 1 / this.fogA.height);
     this.edges.uniforms.texel.value.set(1 / full.x, 1 / full.y);
-    const sharpen = this.tier.bloom ? (fit < 0.97 ? '.11' : '.045') : '';
+    const sharpen = this.tier.bloom && fit < 0.97 ? '.1' : '';
     if ((this.finish.defines.SHARPEN ?? '') !== sharpen) {
       if (sharpen) this.finish.defines.SHARPEN = sharpen;
       else delete this.finish.defines.SHARPEN;
@@ -479,6 +489,14 @@ export class Post {
     const done = r.compileAsync(scene, camera);
     r.setRenderTarget(null);
     return done;
+  }
+  private speck: T.WebGLRenderTarget | null = null;
+  /** Draw into a speck of the same format as the picture: buffers and textures get uploaded. */
+  prime(scene: T.Scene, camera: T.Camera) {
+    this.speck ??= new T.WebGLRenderTarget(8, 8, this.colour(this.tier.wide));
+    this.renderer.setRenderTarget(this.speck);
+    this.renderer.render(scene, camera);
+    this.renderer.setRenderTarget(null);
   }
   /** Change the tier while the game runs. */
   setTier(tier: Tier) {
@@ -610,6 +628,7 @@ export class Post {
     this.seenBefore = false;
   }
   dispose() {
+    this.speck?.dispose();
     this.scene.depthTexture?.dispose();
     for (const t of [
       this.scene,

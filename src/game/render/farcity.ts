@@ -38,7 +38,7 @@ export function buildFarCity(
     withAir(s);
     s.uniforms.uNear = near;
     s.vertexShader = (
-      `${WALL_VARY}attribute vec4 far;uniform sampler2D uNear;varying float vRoof;\n` + s.vertexShader
+      `${WALL_VARY}attribute vec4 far;uniform sampler2D uNear;flat varying float vRoof;\n` + s.vertexShader
     )
       .replace('#include <uv_vertex>', `#include <uv_vertex>${WALL_PLACE}\nvRoof=far.w;`)
       // far: district, how much the top is drawn in, whether this box is a roof
@@ -46,7 +46,7 @@ export function buildFarCity(
     s.fragmentShader = s.fragmentShader
       .replace(
         'void main() {',
-        `\n${WALL_VARY}${WALL_GLSL}\nvarying float vRoof;\nvoid main() {\nvec3 tzGlow=vec3(0.);`
+        `\n${WALL_VARY}${WALL_GLSL}\nflat varying float vRoof;\nvoid main() {\nvec3 tzGlow=vec3(0.);`
       )
       .replace(
         '#include <alphamap_fragment>',

@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Group } from 'three';
 import {
+  BEAT,
+  CAMPUS,
+  PLATFORM,
   TRAIN_REVEAL,
   TABLE,
   NIGHT,
@@ -11,6 +14,7 @@ import {
   SNAPSHOT,
   AERIAL,
   OUTSKIRTS,
+  SIGHTS,
   ARRIVAL_START,
   TRAIN_STOP,
   STEP_OUT,
@@ -25,6 +29,8 @@ import { driveRoute } from './navigation';
 
 const scenes = [
   0,
+  CAMPUS,
+  PLATFORM,
   TRAIN_REVEAL,
   TABLE,
   NIGHT,
@@ -34,6 +40,7 @@ const scenes = [
   SNAPSHOT,
   AERIAL,
   OUTSKIRTS,
+  SIGHTS,
   ARRIVAL_START,
   TRAIN_STOP,
   STEP_OUT,
@@ -55,6 +62,14 @@ test('The new sequence reaches the main theme and the platform in a single playt
   }
   assert.equal(stepIntroCutscene(sim, 0.02), false);
   assert.equal(sim.introElapsed, INTRO_LENGTH);
+});
+
+test('Every cut of the film falls on a beat of the song', () => {
+  for (const at of [CAMPUS, PLATFORM, ...scenes.slice(3, 15)]) {
+    if (at === STEP_OUT) continue;
+    const beats = (at - TRAIN_REVEAL) / BEAT;
+    assert.ok(Math.abs(beats - Math.round(beats)) < 0.09, `${at} s is off the beat`);
+  }
 });
 
 test('The same coach brakes at platform 1, opens, closes, then leaves without jumping', () => {

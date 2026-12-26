@@ -27,6 +27,13 @@ export interface Shot {
   dark?: number;
   /** Multiplies the haze, for shots from the air. */
   clarity?: number;
+  /** Extra mist in the air, in multiples of a clear day. */
+  mist?: number;
+  /** Half the side of the sharp shadow map in metres, and its height. Close-ups need a small one. */
+  reach?: number;
+  lift?: number;
+  /** Water on the film set, in place of the Talas. */
+  water?: T.Mesh[];
 }
 
 /**
@@ -57,6 +64,12 @@ export class Stage {
   private baker: Baker;
   private shadows: SunShadows;
   private mirror: Mirror;
+  /** Film shots may turn the sun: bearing in degrees, or null for the path of the day. */
+  sunTurn: number | null = null;
+  /** Height of the key light in degrees for a film shot, or null for the hour of the day. */
+  sunLift: number | null = null;
+  /** Height of the snowy range in the south. The steppe around Astana has none. */
+  alps = 1;
   private storm = 0;
   private weather: WeatherKind = 'clear';
   private hours = 12;
@@ -149,7 +162,8 @@ export class Stage {
     return this.post.warm(this.scene, camera);
   }
   private reflectSky() {
-    const sky = this.probe.update(`${Math.round(this.hours * 4)}/${Math.round(this.storm * 4)}`, this.look);
+    const key = [Math.round(this.hours * 4), Math.round(this.storm * 4), this.sunTurn, this.alps].join('/');
+    const sky = this.probe.update(key, this.look);
     if (sky) this.scene.environment = sky;
   }
   /** The wide shadow map belongs to another place. Call after a jump. */
@@ -167,14 +181,14 @@ export class Stage {
     this.weather = weather;
     this.time = time;
     // Azimuth is staged: the sun crosses on the side that lights the station front and the avenues.
-    const turn = T.MathUtils.degToRad(135 + ((hours - 6) / 24) * 180);
+    const turn = T.MathUtils.degToRad(this.sunTurn ?? 135 + ((hours - 6) / 24) * 180);
     this.sunDir.setFromSphericalCoords(1, T.MathUtils.degToRad(90 - look.sun), turn);
     this.moonDir.setFromSphericalCoords(1, T.MathUtils.degToRad(50), turn + 1.1);
     // Sun and moon change over while the key light is dark.
     const sunUp = look.sun > -4.01 && look.night < 0.805;
     this.keyDir.setFromSphericalCoords(
       1,
-      T.MathUtils.degToRad(sunUp ? 90 - Math.max(8, look.sun) : 50),
+      T.MathUtils.degToRad(90 - (this.sunLift ?? (sunUp ? Math.max(8, look.sun) : 40))),
       sunUp ? turn : turn + 1.1
     );
     const dim = 1 - (1 - w.dim) * storm;
@@ -207,12 +221,31 @@ export class Stage {
     u.uSunColor.value.copy(this.sun.color).multiplyScalar(this.sun.intensity);
     u.uSkyColor.value.copy(this.hemi.color).multiplyScalar(this.hemi.intensity);
     this.sky.update(look, this.haze, this.sunDir, this.moonDir, storm, time);
+    this.sky.material.uniforms.alps.value = this.alps;
     // Moonlight is too faint to tell cloud shadows apart.
     u.uCloud.value.set(storm, 0.62 * (1 - storm) * day);
   }
   /** Light level for things that are painted without lighting, such as faces. */
   get brightness() {
     return Math.min(1, 0.16 + this.sun.intensity * 0.16 + this.hemi.intensity * 0.5);
+  }
+  /** Send everything this camera sees to the graphics card, without showing it. */
+  prime(camera: T.Camera) {
+    this.scene.updateMatrixWorld();
+    this.post.prime(this.scene, camera);
+  }
+  /** One plain picture for a screen inside the scene, such as the viewfinder of a phone. */
+  picture(camera: T.Camera, target: T.WebGLRenderTarget) {
+    const keep = this.renderer.getRenderTarget(),
+      info = airUniforms.uMirrorInfo.value,
+      texel = info.x;
+    this.scene.updateMatrixWorld();
+    // The mirror belongs to the main camera. Water falls back to the reflected sky.
+    info.x = 1;
+    this.renderer.setRenderTarget(target);
+    this.renderer.render(this.scene, camera);
+    this.renderer.setRenderTarget(keep);
+    info.x = texel;
   }
   draw(shot: Shot) {
     const { camera, focus } = shot,
@@ -235,14 +268,16 @@ export class Stage {
     this.scene.updateMatrixWorld();
     // From here on nothing moves. The passes below share the matrices.
     this.scene.matrixWorldAutoUpdate = false;
-    this.shadows.aim(focus.x, focus.z, this.keyDir);
+    this.shadows.setReach(shot.reach);
+    this.shadows.aim(focus.x, focus.z, this.keyDir, shot.lift);
     this.rim.position.set(focus.x - this.keyDir.x * 95, 70, focus.z - this.keyDir.z * 95);
     this.rim.target.position.set(focus.x, 0, focus.z);
     this.rim.updateMatrixWorld();
     this.rim.target.updateMatrixWorld();
+    this.calls = this.triangles = 0;
     this.shadows.update(this.scene, focus, this.keyDir, this.districts.show);
-    let calls = r.info.render.calls;
-    calls += this.reflect(shot);
+    this.tally(this.shadows);
+    this.reflect(shot);
     const near = this.sun.shadow.map?.depthTexture ?? null;
     this.post.render({
       scene: this.scene,
@@ -251,7 +286,7 @@ export class Stage {
       sun: this.sunDir,
       cover: storm,
       time: this.time,
-      mist: T.MathUtils.lerp(this.look.mist, MIST[this.weather], storm) * (shot.indoors ? 0.4 : 1),
+      mist: T.MathUtils.lerp(this.look.mist, MIST[this.weather], storm) * (shot.mist ?? (shot.indoors ? 0.4 : 1)),
       thinning: 0.03 - 0.012 * storm,
       shadow: tier.shadow ? near : null,
       speed: shot.speed ?? 0,
@@ -261,36 +296,44 @@ export class Stage {
     });
     u.uMirrorInfo.value.z = u.uMirrorInfo.value.w = 0;
     this.scene.matrixWorldAutoUpdate = true;
-    return this.post.calls + calls;
+    this.tally(this.post);
+  }
+  /** Draw calls and triangles of the last frame, shadows and reflections included. */
+  calls = 0;
+  triangles = 0;
+  private tally(work: { calls: number; triangles: number }) {
+    this.calls += work.calls;
+    this.triangles += work.triangles;
   }
   /** Draw the mirrored city when water, a wet street or a polished floor will show it. */
   private reflect(shot: Shot) {
     const { tier } = this,
       info = airUniforms.uMirrorInfo.value,
       eye = shot.camera.position;
-    if (!tier.mirror) return 0;
+    if (!tier.mirror) return;
     let level: number | null = null;
+    const water = shot.water ?? this.river;
     if (!shot.indoors)
-      for (const m of this.river) {
-        const s = m.geometry.boundingSphere!;
+      for (const m of water) {
+        const s = _s.copy(m.geometry.boundingSphere!).applyMatrix4(m.matrixWorld);
         if (s.center.distanceTo(eye) - s.radius < 460 && this.frustum.intersectsSphere(s)) level = WATER_LEVEL;
       }
     const wet = tier.wetMirror && air.y > 0.03 && eye.y < 40;
     if (level === null && (wet || (shot.indoors && tier.wetMirror))) level = 0;
-    if (level === null || eye.y < level + 0.05) return 0;
+    if (level === null || eye.y < level + 0.05) return;
     const { width, height } = this.post.resolution;
     this.mirror.setSize(width * tier.mirror, height * tier.mirror);
     // The surfaces must not read the picture that is being painted.
     airUniforms.uMirror.value = BLACK;
     info.z = info.w = 0;
-    const hidden = [...this.unmirrored, ...this.river].filter((o) => o.visible);
+    const hidden = [...this.unmirrored, ...water].filter((o) => o.visible);
     for (const o of hidden) o.visible = false;
     const picture = this.mirror.render(this.scene, shot.camera, level);
     for (const o of hidden) o.visible = true;
     airUniforms.uMirror.value = picture ?? BLACK;
     info.z = wet ? 1 : 0;
     info.w = shot.indoors ? 1 : 0;
-    return this.renderer.info.render.calls;
+    this.tally(this.renderer.info.render);
   }
   dispose() {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.reset);
@@ -306,7 +349,8 @@ export class Stage {
     planTexture.dispose();
   }
 }
-const _c = new T.Color();
+const _c = new T.Color(),
+  _s = new T.Sphere();
 /** Light scattered per metre in full weather. */
 const MIST: Record<WeatherKind, number> = {
   clear: 0.0006,

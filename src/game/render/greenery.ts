@@ -137,6 +137,7 @@ function plainCrown(blobs: Blob[]) {
 }
 /** Gusts travel over the land as bands of the baked noise, so whole rows of trees lean together. */
 const GUST = `
+float tzPatch(vec2 at){return textureLod(uNoise,at/32.,0.).r*.7+textureLod(uNoise,at/7.,0.).r*.5;}
 float gust(vec2 at){return textureLod(uNoise,at*.0021+vec2(-uAir.w*.011,uAir.w*.004),0.).r*1.5-.35;}`;
 const SWAY = `#include <begin_vertex>
   float sway=max(0.,position.y-2.4)*.017;
@@ -218,6 +219,11 @@ const FIELD = 46;
 export class Meadow {
   readonly mesh: T.Mesh<T.InstancedBufferGeometry, T.MeshLambertMaterial>;
   private eye = { value: new T.Vector3() };
+  /**
+   * Feather grass of the open steppe instead of lawns: its height in metres over 0.3 (0 is off),
+   * the railway it leaves free, as z of the line and half its width, and the z of the shore.
+   */
+  readonly steppe = new T.Vector4(0, 0, 0, 1e6);
   constructor(private most: number) {
     const blade: number[] = [],
       tip: number[] = [],
@@ -247,8 +253,9 @@ export class Meadow {
     m.onBeforeCompile = (s) => {
       withAir(s);
       s.uniforms.eye = this.eye;
+      s.uniforms.steppe = { value: this.steppe };
       s.vertexShader =
-        `attribute vec4 spot;attribute float tip;uniform vec3 eye;varying vec3 vBlade;
+        `attribute vec4 spot;attribute float tip;uniform vec3 eye;uniform vec4 steppe;varying vec3 vBlade;
         uniform vec4 uAir,uLandRect;uniform sampler2D uLand,uPlan,uNoise;${GUST}\n` +
         s.vertexShader.replace(
           '#include <begin_vertex>',
@@ -257,17 +264,22 @@ export class Meadow {
           vec2 here=(at-uLandRect.xy)*uLandRect.zw;
           vec4 land=textureLod(uLand,here,0.);
           float grow=smoothstep(.5,.75,land.g+(spot.z-.5)*.35)*(1.-smoothstep(.2,.42,land.r))*(1.-smoothstep(.08,.3,textureLod(uPlan,here,0.).b));
+          if(steppe.x>0.)grow=steppe.x*smoothstep(.28,.6,tzPatch(at))*smoothstep(steppe.z,steppe.z+1.2,abs(at.y-steppe.y))*smoothstep(steppe.w,steppe.w-3.,at.y);
           grow*=1.-smoothstep(F*.3,F*.49,distance(at,eye.xz));
           float c=cos(spot.w*6.283),n=sin(spot.w*6.283);
           vec3 transformed=position*(.6+spot.z*.8)*grow;
+          // Feather grass is tall and fine.
+          if(steppe.x>0.)transformed.xz*=.42;
           transformed.xz=mat2(c,n,-n,c)*transformed.xz;
           float wind=gust(at);
+          if(steppe.x>0.)wind*=1.7;
           transformed.x+=(wind*.16+sin(uAir.w*3.1+at.x*1.6+at.y*1.4)*.035)*tip*grow;
           transformed.y-=wind*wind*.05*tip*grow;
           transformed+=vec3(at.x,-.05,at.y);
           if(grow<.02)transformed.y=-9.;
           float hue=fract(spot.z*7.3+spot.w);
-          vBlade=mix(vec3(.13,.21,.05),mix(vec3(.3,.36,.09),vec3(.46,.41,.17),step(.7,hue)),tip*.8+.12)*(.8+.4*hue);`
+          vBlade=mix(vec3(.13,.21,.05),mix(vec3(.3,.36,.09),vec3(.46,.41,.17),step(.7,hue)),tip*.8+.12)*(.8+.4*hue);
+          if(steppe.x>0.)vBlade=mix(vec3(.2,.16,.07),mix(vec3(.5,.4,.19),vec3(.72,.62,.4),hue),tip)*(.85+.3*hue);`
         );
       s.fragmentShader = ('varying vec3 vBlade;\n' + s.fragmentShader)
         .replace('#include <map_fragment>', 'diffuseColor.rgb*=vBlade;')

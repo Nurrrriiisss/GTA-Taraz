@@ -37,7 +37,10 @@ export const roofRise = (b: BuildingBlockSpec) =>
 
 const VERTEX = `
 #define FOOT ${FOOT}
-varying vec2 vWall;varying vec3 vFace;varying vec3 vStyle;
+varying vec2 vWall;
+// Constant across a wall. Interpolated, they would differ in the last digit from pixel to pixel,
+// and the random numbers drawn from them would turn into static.
+flat varying vec3 vFace;flat varying vec3 vStyle;
 `;
 /** Where on which wall we are, in metres. Reads the instance matrix of a unit box. */
 export const WALL_PLACE = /* glsl */ `
@@ -239,7 +242,7 @@ export function wallMaterial() {
 export function roofMaterial() {
   const m = new T.MeshStandardMaterial({ roughness: 0.6, metalness: 0.25 });
   m.name = 'roof';
-  const vary = 'varying vec3 vRoof;varying vec3 vSlope;';
+  const vary = 'varying vec3 vRoof;flat varying vec3 vSlope;';
   m.onBeforeCompile = (s) => {
     withAir(s);
     s.vertexShader = (vary + '\n' + s.vertexShader).replace(

@@ -5,12 +5,13 @@ import { districtKey, partitionInstances } from './cityMeshes';
 import { lampLight, lotShadows, shadeTrees } from './districtLight';
 import { buildInterior } from './interiorMeshes';
 import { INTERIORS } from './interiors';
+import { buildExpress } from './express';
+import { Forge } from './forge';
 import { buildGrounds, buildLandmarks } from './landmarkMeshes';
 import {
   buildCityPickupMesh,
   buildInstancedParkBenches,
   buildInstancedUrbanProps,
-  buildKazakhstanTrain,
   buildMergedTarazBuildings,
   buildPayNSprayBay,
   buildSafehouseMarker,
@@ -151,7 +152,7 @@ export function buildCity(stage: Stage, textures: ProceduralTextureSet): City {
   districts.freeze();
 
   // What moves or comes and goes stays outside, in the hands of the engine.
-  const train = buildKazakhstanTrain(textures, true);
+  const train = buildExpress(true);
   scene.add(train);
   const small = <A extends { id: string; x: number; z: number }>(list: readonly A[], scale: number, build: (a: A) => T.Group) =>
     Object.fromEntries(
@@ -227,25 +228,41 @@ function river({ river: water, scenery, surfaces }: Stage) {
     scenery.add(bridge);
   }
   // The railway crosses beside Baluan Sholak street.
-  const yaw = Math.atan2(63, 4);
-  const deck = new T.Mesh(
-    new T.BoxGeometry(14.5, 1.1, 76),
-    new T.MeshStandardMaterial({ color: 0x5c6773, roughness: 0.75, metalness: 0.3 })
-  );
-  deck.position.set(1318.5 + Math.cos(yaw) * 2.2, -0.45, -388 - Math.sin(yaw) * 2.2);
-  deck.rotation.y = yaw;
-  deck.castShadow = deck.receiveShadow = true;
-  scenery.add(deck);
+  const yaw = Math.atan2(63, 4),
+    f = new Forge(),
+    long = 76,
+    panels = 14,
+    step = long / panels;
+  f.ink(0x55606b, 0.75, 0.25).box(0, -0.47, 0, 12.6, 1.06, long);
+  // Riveted trusses on both sides of the two tracks.
+  for (const s of [-1, 1]) {
+    const x = s * 6.15;
+    f.ink(0x3f6a7d, 0.6, 0.35).slab(x, 0.42, 0, 0.36, 0.5, long, 0.05).slab(x, 4.1, 0, 0.34, 0.4, long - step * 2, 0.05);
+    for (let i = 0; i <= panels; i++) {
+      const z = -long / 2 + i * step,
+        inner = i > 0 && i < panels;
+      if (inner) f.rod([x, 0.5, z], [x, 4.1, z], 0.13, 0.13, 6);
+      if (i === panels) continue;
+      const up = i === 0 ? 1 : i === panels - 1 ? 0 : i % 2;
+      f.rod([x, up ? 0.5 : 4.1, z], [x, up ? 4.1 : 0.5, z + step], 0.11, 0.11, 6);
+    }
+  }
+  for (const z of [-15, 15]) f.ink(0x8d8576, 0.85).slab(0, -2.4, z, 13.4, 3, 2.6, 0.3);
+  const bridge = f.mesh('Railway bridge');
+  // Two tracks, so the middle lies beside the running line.
+  bridge.position.set(1318.5 - Math.cos(yaw) * 2.85, 0, -388 + Math.sin(yaw) * 2.85);
+  bridge.rotation.y = yaw;
+  scenery.add(bridge);
 }
 
-/** Two tracks of the TurkSib line. The spare one lies beyond the train, away from the platform. */
-function railway({ scenery, districts, surfaces }: Stage) {
+/** Gravel, rails and sleepers of a line with a spare track beside it. */
+export function layTrack(path: readonly { x: number; z: number }[], surfaces: Stage['surfaces']) {
   const bed: T.BufferGeometry[] = [],
     steel: T.BufferGeometry[] = [],
     sleepers: T.Matrix4[] = [];
-  for (let i = 0; i < TARAZ_RAILWAY_PATH.length - 1; i++) {
-    const a = TARAZ_RAILWAY_PATH[i],
-      b = TARAZ_RAILWAY_PATH[i + 1],
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i],
+      b = path[i + 1],
       dx = b.x - a.x,
       dz = b.z - a.z,
       len = Math.hypot(dx, dz),
@@ -271,10 +288,8 @@ function railway({ scenery, districts, surfaces }: Stage) {
       new T.MeshStandardMaterial({ color: 0x8d8f92, metalness: 0.9, roughness: 0.3 })
     ),
   ];
-  for (const m of line) {
-    m.receiveShadow = true;
-    scenery.fixed(m);
-  }
+  [...bed, ...steel].forEach((g) => g.dispose());
+  for (const m of line) m.receiveShadow = true;
   const ties = new T.InstancedMesh(
     new T.BoxGeometry(2.9, 0.12, 0.34),
     new T.MeshStandardMaterial({ color: 0x5a5148, roughness: 0.95 }),
@@ -282,6 +297,12 @@ function railway({ scenery, districts, surfaces }: Stage) {
   );
   sleepers.forEach((m, i) => ties.setMatrixAt(i, m));
   ties.receiveShadow = true;
+  return { line, ties };
+}
+/** Two tracks of the TurkSib line. The spare one lies beyond the train, away from the platform. */
+function railway({ scenery, districts, surfaces }: Stage) {
+  const { line, ties } = layTrack(TARAZ_RAILWAY_PATH, surfaces);
+  scenery.fixed(...line);
   districts.add('detail', partitionInstances(ties));
 }
 /** A bed of gravel with sloping shoulders. */

@@ -49,6 +49,21 @@ export const airUniforms = {
   uFarShadow: { value: OPEN as T.Texture },
   uFarMatrix: { value: new T.Matrix4() },
   uNearMatrix: { value: new T.Matrix4() },
+  /**
+   * Two small lamps that need no light object, so they can come and go without a new shader:
+   * position and reach in metres (0 is off), and colour times power.
+   */
+  uBulb: { value: [new T.Vector4(), new T.Vector4()] },
+  uBulbColor: { value: [new T.Color(0, 0, 0), new T.Color(0, 0, 0)] },
+  /**
+   * A room or a tunnel that keeps out the light of the open sky. First xyz of the middle and the
+   * share of sky light left inside (1 is off), then half the size and the turn.
+   */
+  uShelter: { value: [new T.Vector4(0, 0, 0, 1), new T.Vector4(0, 0, 0, 0)] },
+  /** A headlight beam in the fog: where it starts and its reach, its direction and the cosine of its edge. */
+  uBeam: { value: new T.Vector4() },
+  uBeamDir: { value: new T.Vector4(0, 0, 1, 0.95) },
+  uBeamColor: { value: new T.Color(0, 0, 0) },
   /** The baked relief maps: slope, tone and mask. */
   tzBrick: { value: BLACK as T.Texture },
   tzPlaster: { value: BLACK as T.Texture },
@@ -76,7 +91,7 @@ export const PARS = /* glsl */ `
 #define TARAZ_AIR
 uniform vec4 uAir;uniform vec3 uLampColor;uniform vec4 uLandRect;uniform sampler2D uLand;uniform sampler2D uPlan;
 uniform sampler2D uNoise;uniform vec3 uSun;uniform vec3 uSunColor;uniform vec3 uSkyColor;uniform vec2 uCloud;
-uniform sampler2D uMirror;uniform vec4 uMirrorInfo;
+uniform sampler2D uMirror;uniform vec4 uMirrorInfo;uniform vec4 uBulb[2];uniform vec3 uBulbColor[2];uniform vec4 uShelter[2];
 ${NOISE}
 ${CLOUDS}
 /** World position and normal of this pixel, for code outside main(). */
@@ -177,9 +192,26 @@ tzW=tzWorld;tzN=(vec4(normal,0.)*viewMatrix).xyz;
 `;
 const LAMPS = /* glsl */ `
 #if defined( RE_IndirectDiffuse )
+  if(uShelter[0].w<1.){
+    vec3 q=tzWorld-uShelter[0].xyz;float c=cos(uShelter[1].w),s=sin(uShelter[1].w);
+    q.xz=vec2(q.x*c-q.z*s,q.x*s+q.z*c);
+    if(all(lessThan(abs(q),uShelter[1].xyz))){
+      irradiance*=uShelter[0].w;
+      #if defined( STANDARD ) && defined( USE_ENVMAP )
+        iblIrradiance*=uShelter[0].w;radiance*=uShelter[0].w;
+      #endif
+    }
+  }
   if(uAir.x>.01){
     float pool=tzLand(tzWorld.xz).b;
     irradiance+=uLampColor*pool*pool*uAir.x*(.38+.62*max(0.,tzUp))*exp(-max(0.,tzWorld.y-.6)*.2);
+  }
+  for(int i=0;i<2;i++){
+    vec3 to=uBulb[i].xyz-tzWorld;float d2=dot(to,to),r2=uBulb[i].w*uBulb[i].w;
+    if(d2<r2){
+      float fade=1.-d2/r2;
+      irradiance+=uBulbColor[i]*fade*fade/(.04+d2)*(.16+.84*saturate(dot(tzN,to*inversesqrt(d2+1e-5))));
+    }
   }
 #endif
 `;
@@ -189,7 +221,10 @@ const FINISH = /* glsl */ `
 {
   // Fresnel rim: the sky behind a figure wraps around its outline, stronger against the sun.
   float facing=saturate(dot(geometryNormal,geometryViewDir));
-  float edge=pow(1.-facing,3.);
+  float edge=pow(1.-facing,3.4);
+  #ifdef TZ_SKIN
+    edge*=1.-.55*vFlesh;
+  #endif
   float behind=.5+.5*dot(-geometryViewDir,(viewMatrix*vec4(uSun,0.)).xyz);
   vec3 rim=uSkyColor*(.5+.5*tzUp)*.9+uSunColor*behind*behind*.3;
   reflectedLight.indirectDiffuse+=rim*edge*float(TZ_RIM)*(diffuseColor.rgb*.7+.1);
@@ -237,7 +272,7 @@ void RE_Direct_Skin(const in IncidentLight l,const in vec3 p,const in vec3 n,con
   float ndl=dot(n,l.direction);
   float bleed=saturate((ndl+.45)/1.45)-saturate(ndl);
   float through=pow(saturate(dot(v,-l.direction)),5.)*pow(1.-saturate(dot(n,v)),1.5);
-  r.directDiffuse+=l.color*BRDF_Lambert(m.diffuseColor)*(vec3(1.,.3,.16)*bleed*.9+vec3(1.,.22,.1)*through*1.6)*vFlesh;
+  r.directDiffuse+=l.color*BRDF_Lambert(m.diffuseColor)*(vec3(1.,.42,.27)*bleed*.6+vec3(1.,.34,.18)*through*.8)*vFlesh;
 }
 #undef RE_Direct
 #define RE_Direct RE_Direct_Skin

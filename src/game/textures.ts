@@ -8,7 +8,6 @@ export interface ProceduralTextureSet {
   facadeRoughness: THREE.CanvasTexture;
   barkMap: THREE.CanvasTexture;
   contactShadowMap: THREE.CanvasTexture;
-  trainLiveryMap: THREE.CanvasTexture;
 
   faceHappyMap: THREE.CanvasTexture;
   faceCheerfulMap: THREE.CanvasTexture;
@@ -371,25 +370,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   csCtx.fillRect(0, 0, 128, 128);
   const contactShadowMap = paintTexture(csC);
 
-  // 10. Kazakhstan Temir Zholy (KTZ) Express Train Livery
-  const [trC, trCtx] = makeCanvas(512, 128);
-  trCtx.fillStyle = '#edf2f7';
-  trCtx.fillRect(0, 0, 512, 128);
-  trCtx.fillStyle = '#114d86';
-  trCtx.fillRect(0, 0, 512, 26);
-  trCtx.fillRect(0, 92, 512, 36);
-  trCtx.fillStyle = '#eab308';
-  trCtx.fillRect(0, 84, 512, 8);
-  for (let wx = 22; wx < 490; wx += 44) {
-    trCtx.fillStyle = '#182838';
-    trCtx.fillRect(wx, 34, 30, 38);
-    trCtx.fillStyle = '#5da9d6';
-    trCtx.fillRect(wx + 3, 37, 10, 30);
-  }
-  const trainLiveryMap = paintTexture(trC);
-  trainLiveryMap.colorSpace = THREE.SRGBColorSpace;
-  trainLiveryMap.anisotropy = maxAnisotropy;
-
   // 18. Expressive City-Styled Realistic Character Face Overlay Maps
   const faceHappyMap = createFaceMoodTexture('happy');
   const faceCheerfulMap = createFaceMoodTexture('cheerful');
@@ -404,7 +384,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     facadeRoughness,
     barkMap,
     contactShadowMap,
-    trainLiveryMap,
 
     faceHappyMap,
     faceCheerfulMap,
@@ -418,7 +397,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       facadeRoughness.dispose();
       barkMap.dispose();
       contactShadowMap.dispose();
-      trainLiveryMap.dispose();
 
       faceHappyMap.dispose();
       faceCheerfulMap.dispose();

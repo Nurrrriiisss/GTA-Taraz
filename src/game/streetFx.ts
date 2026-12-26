@@ -368,6 +368,8 @@ export class StreetFx {
     private spawn: Spawn
   ) {
     this.hand.add(...Object.values(this.weapons), this.flash);
+    // Empty hands until update() knows what is held. The film never calls it.
+    for (const o of this.hand.children) o.visible = false;
     this.hand.position.set(0, -0.275, 0.015);
     this.flash.visible = false;
     const trace = new T.BoxGeometry(0.03, 0.03, 1).translate(0, 0, 0.5),

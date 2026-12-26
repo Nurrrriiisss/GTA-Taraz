@@ -2,6 +2,7 @@ import { vehicleSpec } from './response';
 import { currentRoom } from './interiors';
 import { MELEE, cycleStyle, counterPose, flinch, type Swing } from './combat';
 import { animateExpress } from './train';
+import { gait } from './gait';
 import { INTRO_LENGTH, ARRIVAL_START, TRAIN_STOP, STEP_OUT, FOLLOW_SHOT } from './introTiming';
 
 import { Radio } from './radio';
@@ -22,6 +23,7 @@ import * as THREE from 'three';
 import { beacon, glows, Puffs } from './render/effects';
 import { fuse, sleepWhenHidden } from './render/fuse';
 import { Governor } from './render/governor';
+import { Film, type Frame } from './film/film';
 import { Meadow } from './render/greenery';
 import { FrameMeter } from './render/meter';
 import {
@@ -149,7 +151,13 @@ export class TarazWorldEngine {
   private stage: Stage;
   private meadow: Meadow;
   private meter = new FrameMeter();
-  private governor = new Governor(() => this.choice === 'auto' && lowerLevel(this.level) !== null);
+  private governor = new Governor(
+    // A new tier means new shaders. The film must not stop for them.
+    () => this.choice === 'auto' && this.sim.phase === 'playing' && lowerLevel(this.level) !== null
+  );
+  /** The arrival film. It is built behind the title screen and struck after the last shot. */
+  private film: Film | null = null;
+  private filmWait = 0;
   /** The level before the last step down, in case it has to be undone. */
   private before: Level | null = null;
 
@@ -210,7 +218,7 @@ export class TarazWorldEngine {
   private storm() {
     return this.sim.phase === 'title' || this.sim.phase === 'intro' ? 0 : this.sim.street.weather.amount;
   }
-  private drawScene() {
+  private drawScene(frame?: Frame) {
     if (this.sim.phase === 'intro' || this.sim.phase === 'title') {
       for (const group of [this.missionStartBeacons, this.collectibleMeshes, this.pickupMeshes])
         for (const marker of Object.values(group)) marker.visible = false;
@@ -222,7 +230,7 @@ export class TarazWorldEngine {
           false;
     } else this.safehouseMarker.visible = true;
     this.wake.update(this.playerRig, this.sim.player, this.sim.elapsedTime);
-    animateExpress(this.trainGroup, this.sim);
+    if (!frame) animateExpress(this.trainGroup, this.sim);
     this.headlights.update(this.sim, this.camera.position, this.stage.night.value);
     this.crowd?.update(
       this.camera.position,
@@ -238,6 +246,11 @@ export class TarazWorldEngine {
     this.camera.updateMatrixWorld();
     this.meadow.update(this.camera, tier.grass, this.camera.position.y > 26);
     // The sharp shadows belong a little ahead of the player, where the eye is.
+    if (frame) {
+      this.stage.draw({ ...frame, camera: this.camera, focus: this.focus.set(...frame.focus) });
+      this.meter.count(this.stage.calls, this.stage.triangles, this.level);
+      return;
+    }
     const e = this.camera.matrixWorld.elements,
       flat = Math.hypot(e[8], e[10]) || 1,
       ahead = tier.shadowReach * 0.36;
@@ -246,15 +259,38 @@ export class TarazWorldEngine {
     this.focus.x -= (e[8] / flat) * ahead;
     this.focus.z -= (e[10] / flat) * ahead;
     const speed = car ? Math.hypot(player.vx, player.vz) : 0;
-    const calls = this.stage.draw({
+    this.stage.draw({
       camera: this.camera,
       focus: this.focus,
       indoors: phase === 'playing' && !!currentRoom(player),
       speed: Math.max(0, Math.min(0.75, (speed - 15) / 32)),
       still: this.camera.position.distanceTo(_vecA.set(player.x, 1, player.z)) + 2.5,
-      film: phase === 'title' ? TITLE_LENS : null,
+      film: phase === 'title' ? TITLE_LENS : phase === 'intro' ? this.arrivalLens : null,
     });
-    this.meter.count(calls, this.stage.post.triangles, this.level);
+    this.meter.count(this.stage.calls, this.stage.triangles, this.level);
+  }
+
+  /** Focus of the last shots. It opens up as the player takes over. */
+  private arrivalLens: { focus: number; blur: number } | null = null;
+  /** Build the film piece by piece while the title screen is up. */
+  private rehearse() {
+    if (this.film?.ready || this.filmWait-- > 0) return;
+    this.filmWait = 5;
+    this.film ??= new Film({
+      stage: this.stage,
+      textures: this.textures,
+      meadow: this.meadow,
+      express: this.trainGroup,
+      prepare: (rig) => this.prepare(rig),
+    });
+    this.film.prepare(this.camera.aspect);
+    if (this.film.ready) void this.stage.warm(this.camera);
+  }
+  private wrapFilm() {
+    this.film?.dispose();
+    this.film = null;
+    this.camera.near = 0.18;
+    this.camera.updateProjectionMatrix();
   }
 
   /** The player's choice, and the tier it leads to on this GPU. */
@@ -726,94 +762,6 @@ export class TarazWorldEngine {
     body.position.set(-_vecC.x, body.position.y + 0.85 - _vecC.y, -_vecC.z);
   }
 
-  private applyArticulatedGait(
-    rig: CharacterVisualRig,
-    walkCycle: number,
-    isMoving: boolean,
-    isSprinting: boolean,
-    isCelebrating: boolean,
-    elapsed: number
-  ): void {
-    rig.leftLeg.position.y = 0.84;
-    rig.rightLeg.position.y = 0.84;
-    rig.leftLeg.rotation.z = 0;
-    rig.rightLeg.rotation.z = 0;
-
-    if (isCelebrating) {
-      // Enthusiastic friend welcome animation: joyful bounce hop + raised dual-arm wave + elbow flex
-      const hop = Math.abs(Math.sin(elapsed * 8.5)) * 0.16;
-      const wave = Math.sin(elapsed * 14) * 0.34;
-      rig.root.position.y = hop;
-      rig.shadowDisc.position.y = 0.02 - hop;
-      rig.upperBody.position.y = 0;
-      rig.upperBody.rotation.set(0.04, Math.sin(elapsed * 5.2) * 0.1, 0);
-      rig.leftLeg.rotation.x = -0.14;
-      rig.rightLeg.rotation.x = -0.14;
-      rig.leftShin.rotation.x = 0.24;
-      rig.rightShin.rotation.x = 0.24;
-      rig.leftArm.rotation.x = -2.32;
-      rig.leftArm.rotation.z = -0.32 - wave;
-      rig.leftForearm.rotation.x = -0.62 + wave * 0.8;
-      rig.rightArm.rotation.x = -2.32;
-      rig.rightArm.rotation.z = 0.32 + wave;
-      rig.rightForearm.rotation.x = -0.62 - wave * 0.8;
-      return;
-    }
-
-    rig.shadowDisc.position.y = 0.02;
-
-    if (isMoving) {
-      const legAmp = isSprinting ? 0.88 : 0.56;
-      const armAmp = isSprinting ? 0.98 : 0.62;
-      const legSwing = Math.sin(walkCycle) * legAmp;
-      const bounce = Math.abs(Math.cos(walkCycle)) * (isSprinting ? 0.095 : 0.045);
-
-      rig.upperBody.position.y = bounce;
-      rig.upperBody.rotation.set(
-        isSprinting ? 0.22 : 0.06,
-        Math.sin(walkCycle) * (isSprinting ? 0.13 : 0.06),
-        0
-      );
-
-      rig.leftLeg.rotation.x = legSwing;
-      rig.rightLeg.rotation.x = -legSwing;
-      // Knees only bend naturally backward (positive rotation.x)
-      rig.leftShin.rotation.x = Math.max(
-        0.08,
-        (isSprinting ? 0.92 : 0.48) * Math.max(0, Math.sin(walkCycle + 0.55))
-      );
-      rig.rightShin.rotation.x = Math.max(
-        0.08,
-        (isSprinting ? 0.92 : 0.48) * Math.max(0, -Math.sin(walkCycle + 0.55))
-      );
-
-      rig.leftArm.rotation.x = -Math.sin(walkCycle) * armAmp;
-      rig.rightArm.rotation.x = Math.sin(walkCycle) * armAmp;
-      rig.leftArm.rotation.z = -0.06;
-      rig.rightArm.rotation.z = 0.06;
-
-      // Elbows fold naturally forward (negative rotation.x)
-      const elbowBase = isSprinting ? -1.12 : -0.34;
-      rig.leftForearm.rotation.x =
-        elbowBase - Math.max(0, -Math.sin(walkCycle)) * (isSprinting ? 0.35 : 0.22);
-      rig.rightForearm.rotation.x =
-        elbowBase - Math.max(0, Math.sin(walkCycle)) * (isSprinting ? 0.35 : 0.22);
-    } else {
-      // Relaxed breathing idle stance
-      rig.upperBody.position.y = Math.sin(elapsed * 2.2) * 0.012;
-      rig.upperBody.rotation.set(0, 0, 0);
-      rig.leftLeg.rotation.x = 0;
-      rig.rightLeg.rotation.x = 0;
-      rig.leftShin.rotation.x = 0;
-      rig.rightShin.rotation.x = 0;
-      rig.leftArm.rotation.x = 0;
-      rig.rightArm.rotation.x = 0;
-      rig.leftArm.rotation.z = -0.05;
-      rig.rightArm.rotation.z = 0.05;
-      rig.leftForearm.rotation.x = -0.14;
-      rig.rightForearm.rotation.x = -0.14;
-    }
-  }
 
   // Overlay strikes on the current gait. Blend back into walking as the hand retracts.
   private poseStrike(rig: CharacterVisualRig, swing: Swing) {
@@ -1034,7 +982,7 @@ export class TarazWorldEngine {
               ? npc.officer.running
               : npc.pauseTimer <= 0 && !isExcited;
       const isSquadSprint = npc.recruited && !!npc.hurrying;
-      this.applyArticulatedGait(
+      gait(
         rig,
         npc.walkCycle,
         isWalking,
@@ -1622,6 +1570,12 @@ export class TarazWorldEngine {
     this.syncVehicleRigs();
     this.syncNpcRigs();
     this.onHudUpdate(buildHudSnapshot(this.sim));
+    // Whatever the title screen left no time for.
+    while (!this.film?.ready) {
+      this.filmWait = 0;
+      this.rehearse();
+    }
+    this.lastTimeMs = performance.now();
   }
 
   // Progress is written after every milestone. A visit without one never touches the save.
@@ -1829,12 +1783,12 @@ export class TarazWorldEngine {
       const y = 0.86 - 0.42 * smooth(age, 0, 0.17) - 0.44 * smooth(age, 0.17, 0.43);
       place(rig.root.position, lane, y, -dist);
       rig.root.rotation.y = TARAZ_STATION_YAW - Math.PI - (friend ? 1 : -1) * 0.31 * Math.sin(u * Math.PI);
-      this.applyArticulatedGait(rig, (dist - 1.62) * 2.85, walking, false, false, t);
+      gait(rig, (dist - 1.62) * 2.85, walking, false, false, t);
       // Keep feet planted on the last frame as the camera yields to the player.
-      const gait = 1 - smooth(t, INTRO_LENGTH - 0.39, INTRO_LENGTH);
+      const stride = 1 - smooth(t, INTRO_LENGTH - 0.39, INTRO_LENGTH);
       for (const limb of [rig.leftArm, rig.rightArm, rig.leftLeg, rig.rightLeg, rig.leftShin, rig.rightShin])
-        limb.rotation.x *= gait;
-      rig.upperBody.position.y *= gait;
+        limb.rotation.x *= stride;
+      rig.upperBody.position.y *= stride;
       rig.shadowDisc.position.y = 0.056 - y;
       rig.upperBody.rotation.x += 0.14 * (1 - smooth(age, 0, 0.62));
       if (rig.nameSprite) rig.nameSprite.visible = false;
@@ -1846,7 +1800,7 @@ export class TarazWorldEngine {
       this.playerRig.root.visible = true;
       this.playerRig.root.position.set(this.sim.player.x, 0, this.sim.player.z);
       this.playerRig.root.rotation.y = this.sim.player.yaw;
-      this.applyArticulatedGait(this.playerRig, 0, false, false, false, 0);
+      gait(this.playerRig, 0, false, false, false, 0);
     }
     if (t < TRAIN_STOP) {
       // The westbound locomotive crosses the square below a descending crane.
@@ -1854,11 +1808,13 @@ export class TarazWorldEngine {
       place(this.camPos, -31 + 22 * k, 20 - 9 * k, 35 - 12 * k);
       place(this.camTarget, 3 - 7 * k, 4.6, -9);
       this.camera.fov = 52 + 6 * k;
+      this.arrivalLens = null;
     } else if (t < FOLLOW_SHOT) {
       const k = (t - TRAIN_STOP) / (FOLLOW_SHOT - TRAIN_STOP);
       place(this.camPos, -4.7 + k * 2.85, 1.42 + 0.32 * k, -8.55 - 1.9 * k);
       place(this.camTarget, 0, 1.75 - 0.72 * k, -1.73 - 4.22 * k);
       this.camera.fov = 44 + 7 * k;
+      this.arrivalLens = { focus: 6.6 - 1.6 * k, blur: 0.4 };
     } else {
       const k = smooth(t, FOLLOW_SHOT, INTRO_LENGTH);
       const { x, z, yaw } = this.sim.player,
@@ -1870,6 +1826,7 @@ export class TarazWorldEngine {
       place(this.camTarget, 0, 1.78, -10.4);
       this.camTarget.lerp(_vecA.set(x + fx * 3, 1.55, z + fz * 3), k);
       this.camera.fov = 66 - 11 * k;
+      this.arrivalLens = k < 0.9 ? { focus: 6.5, blur: 0.3 * (1 - k / 0.9) } : null;
     }
     // Protect the two-shot in portrait orientation.
     if (this.camera.aspect < 1.12)
@@ -1881,6 +1838,8 @@ export class TarazWorldEngine {
   }
 
   private arrive() {
+    this.wrapFilm();
+    this.stage.jumped();
     this.updateMusic();
     document.body.dataset.state = 'playing';
     this.camOrbitYaw = this.camOrbitPitch = 0;
@@ -1916,10 +1875,12 @@ export class TarazWorldEngine {
 
     // One clock drives the river, the trees, the grass and the clouds.
     this.windTimeUniform.value += dt;
-    this.updateDayNightLighting(this.sim.phase === 'title' ? 16.6 : this.sim.timeOfDayHours);
+    if (this.sim.phase !== 'intro' || this.sim.introElapsed >= ARRIVAL_START)
+      this.updateDayNightLighting(this.sim.phase === 'title' ? 16.6 : this.sim.timeOfDayHours);
 
     if (this.sim.phase === 'title') {
       this.sim.elapsedTime += dt;
+      this.rehearse();
       this.coverCamera(this.sim.elapsedTime);
       this.trainGroup.position.set(TRAIN_REST_X, 0, TRAIN_REST_Z);
 
@@ -1934,10 +1895,18 @@ export class TarazWorldEngine {
     } else if (this.sim.phase === 'intro') {
       const introFinished = stepIntroCutscene(this.sim, rawDt);
       if (introFinished) this.arrive();
-      else if (this.sim.introElapsed >= ARRIVAL_START) this.arrivalCamera(this.sim.introElapsed);
-      else {
-        // No hidden WebGL redraws underneath the opaque 2D sequence.
-        this.frameId = requestAnimationFrame(this.tick);
+      else if (this.sim.introElapsed >= ARRIVAL_START) {
+        if (this.film) this.wrapFilm();
+        this.arrivalCamera(this.sim.introElapsed);
+      } else {
+        this.keepPace(rawDt);
+        const frame = this.film!.play(this.sim.introElapsed, this.camera);
+        this.updateDayNightLighting(this.film!.hours);
+        this.syncVehicleRigs();
+        this.syncNpcRigs();
+        this.playerRig.root.visible = false;
+        this.drawScene(frame);
+        this.scheduleNextFrame();
         return;
       }
     } else {
@@ -2259,7 +2228,7 @@ export class TarazWorldEngine {
           this.playerRig.rightForearm.rotation.x = -0.65;
         } else {
           this.playerRig.root.position.set(this.sim.player.x, 0, this.sim.player.z);
-          this.applyArticulatedGait(
+          gait(
             this.playerRig,
             this.sim.player.walkCycle,
             pSpeed > 0.3,
@@ -2560,6 +2529,7 @@ export class TarazWorldEngine {
     this.radio.dispose();
     this.audio.dispose();
     this.textures.dispose();
+    this.film?.dispose();
     this.stage.dispose();
     this.meter.dispose();
 

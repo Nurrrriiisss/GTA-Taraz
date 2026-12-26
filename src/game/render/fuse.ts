@@ -42,7 +42,7 @@ export function fuse(root: T.Object3D, skin?: number) {
       const g = part.geometry.clone(),
         n = g.attributes.position.count;
       for (const name of Object.keys(g.attributes))
-        if (!['position', 'normal', 'color'].includes(name)) g.deleteAttribute(name);
+        if (!['position', 'normal', 'color', 'finish'].includes(name)) g.deleteAttribute(name);
       if (!g.index) g.setIndex([...Array(n).keys()]);
       const index = new Uint8Array(n * 4),
         weight = new Uint8Array(n * 4);

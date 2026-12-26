@@ -26,6 +26,8 @@ export class SilkSky extends T.Mesh<T.SphereGeometry, T.ShaderMaterial> {
           cover: { value: 0 },
           time: { value: 0 },
           disc: { value: 1 },
+          /** Height of the mountains, 0 for the flat steppe around Astana. */
+          alps: { value: 1 },
         },
         defines: { TOP: PANORAMA.top.toFixed(3) },
         side: T.BackSide,
@@ -34,7 +36,7 @@ export class SilkSky extends T.Mesh<T.SphereGeometry, T.ShaderMaterial> {
         vertexShader: `varying vec3 ray;
         void main(){ray=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
         fragmentShader: `uniform sampler2D uNoise,range,crest;uniform vec3 zenith,haze,tint,sun,moon;
-        uniform float night,glow,cover,time,disc;varying vec3 ray;
+        uniform float night,glow,cover,time,disc,alps;varying vec3 ray;
         float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
         ${CLOUDS}
         float n(vec2 p){return textureLod(uNoise,p,0.).a;}
@@ -84,10 +86,10 @@ export class SilkSky extends T.Mesh<T.SphereGeometry, T.ShaderMaterial> {
           }
           sky+=tint*smoothstep(.99955,.99975,towards)*28.*disc*day*clear*(1.-cover);
           // The snowy range fills the south (+Z). Everywhere else there are only foothills.
-          if(p.y<TOP&&p.y>0.){
-            vec2 at=vec2(atan(p.x,p.z)/6.2831853+.5,p.y/TOP);
+          if(p.y<TOP&&p.y>0.&&alps>.01){
+            vec2 at=vec2(atan(p.x,p.z)/6.2831853+.5,p.y/TOP/alps);
             vec4 m=textureLod(range,at,0.);
-            float top=textureLod(crest,vec2(at.x,.5),0.).r,aa=max(fwidth(p.y),.0004);
+            float top=textureLod(crest,vec2(at.x,.5),0.).r*alps,aa=max(fwidth(p.y),.0004);
             float solid=(1.-smoothstep(top-aa,top+aa*.4,p.y))*(1.-cover);
             float far=clamp((m.a-.2)/.8,0.,1.);
             vec2 out2=normalize(p.xz);

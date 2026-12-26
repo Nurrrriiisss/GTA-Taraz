@@ -279,15 +279,18 @@ function glassHall(f: Forge, x: number, y: number, z: number, w: number, floors:
       f.ink(0xfff0d2, 0.5, 0, 3.4).box(px, at + tall - 0.3, z - deep * 0.45, 2.3, 0.06, 0.24);
       if (rand(k + i * 31) > 0.35) f.ink([0x7d4b2c, 0x33506a, 0x8a8f94][k % 3], 0.7, 0, 0.12).box(px, at + 0.72, z - deep * 0.6, 1.9, 1, 0.8);
       if (rand(k + i * 17) > 0.5)
-        f.ink(0x1d232b, 0.8).limb(
-          [
-            [px + 0.6, at + 0.2, z - 1.6, 0.2, 0.16],
-            [px + 0.6, at + 1.1, z - 1.6, 0.25, 0.18],
-            [px + 0.6, at + 1.5, z - 1.6, 0.13, 0.13],
-            [px + 0.6, at + 1.78, z - 1.6, 0.1, 0.1],
-          ],
-          8
-        );
+        f.ink(0x2a2f38, 0.8)
+          .limb(
+            [
+              [px + 0.6, at + 0.2, z - 1.6, 0.15, 0.11],
+              [px + 0.6, at + 0.95, z - 1.6, 0.18, 0.13],
+              [px + 0.6, at + 1.42, z - 1.6, 0.25, 0.14],
+              [px + 0.6, at + 1.54, z - 1.6, 0.09, 0.08],
+            ],
+            8
+          )
+          .ink(0x8a5f45, 0.7)
+          .ball(px + 0.6, at + 1.68, z - 1.6, 0.115, 0.145, 0.12, 8);
     }
   }
   for (let k = 0; k <= w / 2; k++) f.ink(0xd6dade, 0.35, 0.5).box(x - w / 2 + k * 2, y + (floors * tall) / 2, z + 0.12, 0.08, floors * tall, 0.2);

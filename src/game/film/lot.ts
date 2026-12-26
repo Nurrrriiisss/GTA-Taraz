@@ -48,6 +48,7 @@ export function steppe(stage: Stage) {
   const ground = new T.Mesh(new T.PlaneGeometry(7600, 7600).rotateX(-Math.PI / 2), stage.surfaces.ground);
   ground.position.y = -0.06;
   ground.receiveShadow = true;
+  ground.renderOrder = 60;
   const { line, ties } = layTrack(
     // In pieces: a rail of two kilometres would be too long for exact depth. The spare track
     // of layTrack() lies on the left of its direction.

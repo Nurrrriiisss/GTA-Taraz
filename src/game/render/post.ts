@@ -37,6 +37,8 @@ export interface Picture {
   film?: Lens | null;
   /** 1 fades the picture to black, -1 to white. */
   dark?: number;
+  /** Exposure in multiples of the hour. */
+  gain?: number;
 }
 
 export class Post {
@@ -45,6 +47,7 @@ export class Post {
   private shade2: T.WebGLRenderTarget;
   private fogA: T.WebGLRenderTarget;
   private fogB: T.WebGLRenderTarget;
+  private fogC: T.WebGLRenderTarget;
   private softA: T.WebGLRenderTarget;
   private softB: T.WebGLRenderTarget;
   private flatPicture: T.WebGLRenderTarget;
@@ -63,6 +66,7 @@ export class Post {
   private blurPass: T.ShaderMaterial;
   private fogPass: T.ShaderMaterial;
   private fogBlur: T.ShaderMaterial;
+  private fogLift: T.ShaderMaterial;
   private lensPass: T.ShaderMaterial;
   private bokehPass: T.ShaderMaterial;
   private downPass: T.ShaderMaterial;
@@ -99,9 +103,10 @@ export class Post {
     this.flatPicture = byte();
     this.fogA = wide();
     this.fogB = wide();
+    this.fogC = wide();
     this.softA = wide();
     this.softB = wide();
-    for (let i = 0; i < 6; i++) this.mips.push(new T.WebGLRenderTarget(4, 4, { ...this.colour(false), depthBuffer: false }));
+    for (let i = 0; i < 5; i++) this.mips.push(new T.WebGLRenderTarget(4, 4, { ...this.colour(false), depthBuffer: false }));
     const pixel = (r: number, a = 255) => {
       const t = new T.DataTexture(new Uint8Array([r, r, r, a]), 1, 1);
       t.needsUpdate = true;
@@ -162,9 +167,9 @@ export class Post {
       /* glsl */ `uniform sampler2D map;uniform vec2 step_;
       void main(){
         vec2 c=texture2D(map,v).rg;float sum=c.r,w=1.;
-        for(int i=-3;i<=3;i++){if(i==0)continue;
-          vec2 s=texture2D(map,v+step_*float(i)).rg;
-          float k=exp(-float(i*i)*.16)*max(0.,1.-abs(s.g-c.g)*160./(.35+c.g*9.));
+        for(int i=-2;i<=2;i++){if(i==0)continue;
+          vec2 s=texture2D(map,v+step_*float(i)*1.4).rg;
+          float k=exp(-float(i*i)*.26)*max(0.,1.-abs(s.g-c.g)*160./(.35+c.g*9.));
           sum+=s.r*k;w+=k;}
         gl_FragColor=vec4(sum/w,c.g,0.,1.);
       }`
@@ -229,10 +234,25 @@ export class Post {
       /* glsl */ `${DEPTH}uniform sampler2D map;uniform vec2 step_;
       void main(){
         float z=dist(v),w=1.;vec4 sum=texture2D(map,v);
-        for(int i=-3;i<=3;i++){if(i==0)continue;
-          vec2 q=v+step_*float(i);
-          float k=exp(-float(i*i)*.14)/(1.+abs(dist(q)-z)/(z*.08+.05));
+        for(int i=-2;i<=2;i++){if(i==0)continue;
+          vec2 q=v+step_*float(i)*1.3;
+          float k=exp(-float(i*i)*.2)/(1.+abs(dist(q)-z)/(z*.08+.05));
           sum+=texture2D(map,q)*k;w+=k;}
+        gl_FragColor=sum/w;
+      }`
+    );
+    // From a quarter of the size to half of it. Four coarse samples, weighed by how close they
+    // are in depth, keep silhouettes clean. The last pass then needs a single look.
+    this.fogLift = pass(
+      { ...camera, fog: { value: null }, fogTexel: { value: new T.Vector2(1, 1) } },
+      /* glsl */ `${DEPTH}uniform sampler2D fog;uniform vec2 fogTexel;
+      void main(){
+        float z=dist(v);vec2 g=v/fogTexel-.5,f=fract(g),b=(floor(g)+.5)*fogTexel;vec4 sum=vec4(0.);float w=1e-4;
+        for(int i=0;i<4;i++){
+          vec2 o=vec2(i%2,i/2),q=b+o*fogTexel;
+          float k=mix(1.-f.x,f.x,o.x)*mix(1.-f.y,f.y,o.y)/(.03+abs(dist(q)-z)/z);
+          sum+=texture2D(fog,q)*k;w+=k;
+        }
         gl_FragColor=sum/w;
       }`
     );
@@ -294,7 +314,7 @@ export class Post {
       vec3 t(float x,float y){return texture2D(map,v+vec2(x,y)*texel).rgb;}
       void main(){
         vec3 c=t(0.,0.)*4.+(t(-1.,0.)+t(1.,0.)+t(0.,-1.)+t(0.,1.))*2.+t(-1.,-1.)+t(1.,-1.)+t(-1.,1.)+t(1.,1.);
-        gl_FragColor=vec4(c/16.*.86,1.);
+        gl_FragColor=vec4(c/16.*.9,1.);
       }`,
       { blending: T.AdditiveBlending, transparent: true }
     );
@@ -306,7 +326,6 @@ export class Post {
         bloom: { value: null },
         fog: { value: null },
         soft: { value: null },
-        fogTexel: { value: new T.Vector2(1, 1) },
         texel: { value: new T.Vector2() },
         exposure: { value: 1 },
         glow: { value: 0 },
@@ -321,7 +340,7 @@ export class Post {
         toWorld: this.toWorld,
         before: this.before,
       },
-      /* glsl */ `${DEPTH}uniform sampler2D map,ao,bloom,fog,soft;uniform vec2 texel,fogTexel,speed;
+      /* glsl */ `${DEPTH}uniform sampler2D map,ao,bloom,fog,soft;uniform vec2 texel,speed;
       uniform float exposure,glow,night,cover,time,film,dark;uniform vec3 tint,sun;uniform mat4 toWorld,before;
       // ACES filmic tone mapping: the fit of the reference and output transforms by Stephen Hill.
       vec3 aces(vec3 c){
@@ -330,16 +349,6 @@ export class Post {
         c=into*(c/.6);
         c=(c*(c+.0245786)-.000090537)/(c*(.983729*c+.4329510)+.238081);
         return clamp(out_*c,0.,1.);
-      }
-      vec4 air(float z){
-        // Four coarse samples, weighed by how close they are in depth, keep silhouettes clean.
-        vec2 g=v/fogTexel-.5,f=fract(g),b=(floor(g)+.5)*fogTexel;vec4 sum=vec4(0.);float w=1e-4;
-        for(int i=0;i<4;i++){
-          vec2 o=vec2(i%2,i/2),q=b+o*fogTexel;
-          float k=mix(1.-f.x,f.x,o.x)*mix(1.-f.y,f.y,o.y)/(.03+abs(dist(q)-z)/z);
-          sum+=texture2D(fog,q)*k;w+=k;
-        }
-        return sum/w;
       }
       void main(){
         float z=dist(v);
@@ -370,7 +379,7 @@ export class Post {
         // Shade leans to indigo, never to black. Bright surfaces are in the sun and keep more of theirs.
         float shade=mix(texture2D(ao,v).r,1.,min(.45,dot(c,vec3(.12))));
         c*=mix(mix(vec3(.24,.23,.33),vec3(1.),shade),vec3(1.),sky);
-        vec4 mist=air(z);
+        vec4 mist=texture2D(fog,v);
         c=c*mist.a+mist.rgb;
         // Beyond the reach of the fog, dust still catches a low sun.
         float towards=max(0.,dot(normalize(ray),sun));
@@ -439,13 +448,15 @@ export class Post {
     const off = (t: T.WebGLRenderTarget) => t.setSize(1, 1);
     for (const t of [this.shade, this.shade2]) this.tier.ao ? part(t, 2) : off(t);
     for (const t of [this.fogA, this.fogB]) this.tier.fog ? part(t, 4) : off(t);
-    this.mips.forEach((m, i) => (this.tier.bloom ? part(m, 2 ** (i + 1)) : off(m)));
+    if (this.tier.fog) part(this.fogC, 2);
+    else off(this.fogC);
+    this.mips.forEach((m, i) => (this.tier.bloom ? part(m, 2 ** (i + 2)) : off(m)));
     for (const t of [this.softA, this.softB]) off(t);
     if (this.tier.samples) off(this.flatPicture);
     else this.flatPicture.setSize(full.x, full.y);
     this.aoPass.uniforms.texel.value.set(1 / x, 1 / y);
     this.finish.uniforms.texel.value.set(1 / x, 1 / y);
-    this.finish.uniforms.fogTexel.value.set(1 / this.fogA.width, 1 / this.fogA.height);
+    this.fogLift.uniforms.fogTexel.value.set(1 / this.fogA.width, 1 / this.fogA.height);
     this.edges.uniforms.texel.value.set(1 / full.x, 1 / full.y);
     const sharpen = this.tier.bloom && fit < 0.97 ? '.1' : '';
     if ((this.finish.defines.SHARPEN ?? '') !== sharpen) {
@@ -475,6 +486,7 @@ export class Post {
       [this.blurPass, this.shade, this.tier.ao],
       [this.fogPass, this.fogA, this.tier.fog],
       [this.fogBlur, this.fogA, this.tier.fog],
+      [this.fogLift, this.fogC, this.tier.fog],
       [this.downPass, this.mips[0], this.tier.bloom],
       [this.upPass, this.mips[0], this.tier.bloom],
       [this.finish, last, true],
@@ -564,7 +576,9 @@ export class Post {
       b.map.value = this.fogB.texture;
       b.step_.value.set(0, 1 / this.fogA.height);
       this.draw(this.fogBlur, this.fogA);
-      f.fog.value = this.fogA.texture;
+      this.fogLift.uniforms.fog.value = this.fogA.texture;
+      this.draw(this.fogLift, this.fogC);
+      f.fog.value = this.fogC.texture;
     }
     // The sun in view space for the haze.
     this.sunAt.copy(p.sun).transformDirection(camera.matrixWorldInverse);
@@ -590,7 +604,7 @@ export class Post {
     if (this.tier.bloom) {
       const d = this.downPass.uniforms,
         u = this.upPass.uniforms;
-      d.exposure.value = look.exposure;
+      d.exposure.value = look.exposure * (p.gain ?? 1);
       this.mips.forEach((m, i) => {
         const from = i ? this.mips[i - 1] : film ? this.softB : this.scene;
         d.map.value = from.texture;
@@ -605,7 +619,7 @@ export class Post {
       }
       f.bloom.value = this.mips[0].texture;
     }
-    f.exposure.value = look.exposure;
+    f.exposure.value = look.exposure * (p.gain ?? 1);
     f.glow.value = look.glow;
     f.night.value = look.night;
     f.tint.value.setRGB(...look.key);
@@ -636,6 +650,7 @@ export class Post {
       this.shade2,
       this.fogA,
       this.fogB,
+      this.fogC,
       this.softA,
       this.softB,
       this.flatPicture,
@@ -647,6 +662,7 @@ export class Post {
       this.blurPass,
       this.fogPass,
       this.fogBlur,
+      this.fogLift,
       this.lensPass,
       this.bokehPass,
       this.downPass,

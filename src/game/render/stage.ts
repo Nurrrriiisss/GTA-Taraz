@@ -10,7 +10,7 @@ import { Post, type Lens } from './post';
 import type { Tier } from './quality';
 import { WATER_LEVEL } from './river';
 import { LIGHTS, STATIC, SunShadows } from './shadows';
-import { SilkSky, SkyProbe } from './sky';
+import { CloudShade, SilkSky, SkyProbe } from './sky';
 import { createSurfaces, type Surfaces } from './surfaces';
 
 /** Everything about one frame that the game decides. */
@@ -29,6 +29,8 @@ export interface Shot {
   clarity?: number;
   /** Extra mist in the air, in multiples of a clear day. */
   mist?: number;
+  /** Exposure in multiples of the hour, as an eye gets used to a room. */
+  gain?: number;
   /** Half the side of the sharp shadow map in metres, and its height. Close-ups need a small one. */
   reach?: number;
   lift?: number;
@@ -63,6 +65,7 @@ export class Stage {
   private probe: SkyProbe;
   private baker: Baker;
   private shadows: SunShadows;
+  private clouds: CloudShade;
   private mirror: Mirror;
   /** Film shots may turn the sun: bearing in degrees, or null for the path of the day. */
   sunTurn: number | null = null;
@@ -73,6 +76,8 @@ export class Stage {
   private storm = 0;
   private weather: WeatherKind = 'clear';
   private hours = 12;
+  /** Strength of the cloud shadows. */
+  private shade = 0;
   private time = 0;
   private frustum = new T.Frustum();
   private view = new T.Matrix4();
@@ -99,6 +104,8 @@ export class Stage {
     this.probe = new SkyProbe(renderer, this.sky);
     this.post = new Post(renderer, tier);
     this.shadows = new SunShadows(renderer, this.sun, tier);
+    this.clouds = new CloudShade(renderer);
+    this.simplify();
     this.mirror = new Mirror(renderer, this.post.colour(false).type as T.TextureDataType);
     const u = airUniforms;
     u.uShadowInfo.value = this.shadows.info;
@@ -126,6 +133,11 @@ export class Stage {
     this.probe.forget();
     this.link();
   }
+  /** Leave out what slow graphics can do without. */
+  private simplify() {
+    this.surfaces.lite(!this.tier.bloom);
+    this.sky.detail(this.tier.wide ? 4 : this.tier.bloom ? 3 : 2);
+  }
   private link() {
     airUniforms.uFarShadow.value = this.tier.farShadow ? this.shadows.farMap.depthTexture! : OPEN;
     airUniforms.uShadowHz.value = this.shadows.hz ?? BLACK;
@@ -149,6 +161,7 @@ export class Stage {
     }
     this.shadows.setTier(tier);
     this.post.setTier(tier);
+    this.simplify();
     this.link();
     this.scene.traverse((o) => {
       const m = (o as T.Mesh).material;
@@ -169,6 +182,7 @@ export class Stage {
   /** The wide shadow map belongs to another place. Call after a jump. */
   jumped() {
     this.shadows.invalidate();
+    this.clouds.forget();
     this.post.cut();
   }
   /** Set the hour, the weather and the clock that drives wind, water and clouds. */
@@ -223,7 +237,50 @@ export class Stage {
     this.sky.update(look, this.haze, this.sunDir, this.moonDir, storm, time);
     this.sky.material.uniforms.alps.value = this.alps;
     // Moonlight is too faint to tell cloud shadows apart.
-    u.uCloud.value.set(storm, 0.62 * (1 - storm) * day);
+    this.shade = 0.62 * (1 - storm) * day;
+  }
+  private flashes = [0, 1].map(() => ({ at: new T.Vector4(), color: new T.Color(), until: 0, life: 1 }));
+  /** Something burns for a moment: slot 0 for explosions, slot 1 for the muzzle of a gun. */
+  flash(slot: 0 | 1, x: number, y: number, z: number, reach: number, color: [number, number, number], seconds: number) {
+    const f = this.flashes[slot];
+    f.at.set(x, y, z, reach);
+    f.color.setRGB(...color);
+    f.life = seconds;
+    f.until = performance.now() + seconds * 1000;
+  }
+  private burn() {
+    const u = airUniforms;
+    this.flashes.forEach((f, i) => {
+      const left = (f.until - performance.now()) / 1000 / f.life;
+      if (left <= 0) return;
+      u.uBulb.value[i].copy(f.at);
+      u.uBulbColor.value[i].copy(f.color).multiplyScalar(left * left);
+    });
+  }
+  /** Inside a hall the open sky is shut out, and two ceiling lamps follow the visitor. */
+  indoors(
+    room: { x: number; z: number; w: number; d: number; h: number; yaw: number } | undefined,
+    at: { x: number; z: number }
+  ) {
+    const u = airUniforms,
+      [a, b] = u.uShelter.value,
+      lamps = u.uBulb.value;
+    if (!room) {
+      if (a.w < 1) a.w = 1;
+      lamps[0].w = lamps[1].w = 0;
+      this.burn();
+      return;
+    }
+    a.set(room.x, room.h / 2, room.z, 0.85);
+    b.set(room.w / 2 + 0.1, room.h / 2 + 0.3, room.d / 2 + 0.1, room.yaw);
+    const c = Math.cos(room.yaw),
+      s = Math.sin(room.yaw);
+    [-1, 1].forEach((side, i) => {
+      const out = side * room.w * 0.24;
+      lamps[i].set(at.x + c * out, room.h - 0.9, at.z - s * out, 17);
+      u.uBulbColor.value[i].setRGB(30, 25, 19);
+    });
+    this.burn();
   }
   /** Light level for things that are painted without lighting, such as faces. */
   get brightness() {
@@ -262,9 +319,12 @@ export class Stage {
     (this.scene.fog as T.FogExp2).density = T.MathUtils.lerp(clear, 0.0029 * WEATHER[this.weather].fog, storm);
     this.sky.position.copy(camera.position);
     this.sky.updateMatrixWorld();
-    this.districts.update(camera.position, this.frustum, tier, this.night.value > 0.01);
-    this.scenery.update(camera.position, this.frustum, tier);
+    // From inside a hall only the street before the door can be seen.
+    const seen = shot.indoors ? { ...tier, range: 90, horizon: 240, detail: 40, leaves: 30 } : tier;
+    this.districts.update(camera.position, this.frustum, seen, this.night.value > 0.01);
+    this.scenery.update(camera.position, this.frustum, seen);
     this.reflectSky();
+    this.clouds.update(camera.position, storm, this.shade);
     this.scene.updateMatrixWorld();
     // From here on nothing moves. The passes below share the matrices.
     this.scene.matrixWorldAutoUpdate = false;
@@ -293,6 +353,7 @@ export class Stage {
       still: shot.still ?? 0,
       film: shot.film,
       dark: shot.dark,
+      gain: shot.gain ?? (shot.indoors ? 1.3 : 1),
     });
     u.uMirrorInfo.value.z = u.uMirrorInfo.value.w = 0;
     this.scene.matrixWorldAutoUpdate = true;
@@ -319,7 +380,8 @@ export class Stage {
         if (s.center.distanceTo(eye) - s.radius < 460 && this.frustum.intersectsSphere(s)) level = WATER_LEVEL;
       }
     const wet = tier.wetMirror && air.y > 0.03 && eye.y < 40;
-    if (level === null && (wet || (shot.indoors && tier.wetMirror))) level = 0;
+    // The floors of the halls lie a little above the street.
+    if (level === null && (wet || (shot.indoors && tier.wetMirror))) level = shot.indoors ? 0.084 : 0;
     if (level === null || eye.y < level + 0.05) return;
     const { width, height } = this.post.resolution;
     this.mirror.setSize(width * tier.mirror, height * tier.mirror);
@@ -342,6 +404,7 @@ export class Stage {
     this.sky.dispose();
     this.probe.dispose();
     this.shadows.dispose();
+    this.clouds.dispose();
     this.mirror.free();
     this.post.dispose();
     this.districts.dispose();

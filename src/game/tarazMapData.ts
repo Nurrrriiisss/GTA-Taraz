@@ -552,6 +552,10 @@ function satBoxesOverlap(
 }
 
 export function doAABBsOverlap(a: AABB, b: AABB, pad = 0): boolean {
+  // Most pairs are far apart. A look at the distance rules them out without any trigonometry.
+  const near = (a.maxX - a.minX + a.maxZ - a.minZ + b.maxX - b.minX + b.maxZ - b.minZ) * 0.5 + pad * 2;
+  if (Math.abs(a.minX + a.maxX - b.minX - b.maxX) >= near * 2) return false;
+  if (Math.abs(a.minZ + a.maxZ - b.minZ - b.maxZ) >= near * 2) return false;
   const boxA = getBoxCornersAndAxes(
     (a.minX + a.maxX) * 0.5,
     (a.minZ + a.maxZ) * 0.5,

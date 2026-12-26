@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { enamel } from './forge';
 
 const cream = 0xffebc6,
   sand = 0xd4a36d,
@@ -25,7 +26,8 @@ class Masonry {
   group = new T.Group();
   parts: T.BufferGeometry[] = [];
   face = new T.Matrix4();
-  part(g: T.BufferGeometry, x: number, y: number, z: number, tint: number, rz = 0) {
+  /** `glow` lights the part up after dark. */
+  part(g: T.BufferGeometry, x: number, y: number, z: number, tint: number, rz = 0, glow = 0) {
     if (g.index) g = g.toNonIndexed();
     g.rotateZ(rz).translate(x, y, z).applyMatrix4(this.face);
     const p = g.attributes.position,
@@ -39,22 +41,23 @@ class Masonry {
       colors.push(c.r * v, c.g * v, c.b * v);
     }
     g.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+    g.setAttribute('finish', new T.Float32BufferAttribute(Array(p.count).fill([0.7, 0, -glow]).flat(), 3));
+    g.deleteAttribute('uv');
     this.parts.push(g);
   }
-  box(x: number, y: number, z: number, w: number, h: number, d: number, color: number, a = 0) {
-    this.part(new T.BoxGeometry(w, h, d), x, y, z, color, a);
+  box(x: number, y: number, z: number, w: number, h: number, d: number, color: number, a = 0, glow = 0) {
+    this.part(new T.BoxGeometry(w, h, d), x, y, z, color, a, glow);
   }
   panel(x: number, y: number, z: number, w: number, h: number, map: T.Texture, light = 0.2) {
-    const mesh = new T.Mesh(
-      new T.PlaneGeometry(w, h),
-      new T.MeshLambertMaterial({
-        map,
-        emissiveMap: map,
-        emissive: 0xffffff,
-        emissiveIntensity: light,
-        alphaTest: 0.44,
-      })
-    );
+    const m = new T.MeshLambertMaterial({
+      map,
+      emissiveMap: map,
+      emissive: 0xffffff,
+      emissiveIntensity: light,
+      alphaTest: 0.44,
+    });
+    m.defines = { TZ_NEON: '2.6' };
+    const mesh = new T.Mesh(new T.PlaneGeometry(w, h), m);
     mesh.position.set(x, y, z);
     mesh.applyMatrix4(this.face);
     this.group.add(mesh);
@@ -86,7 +89,8 @@ class Masonry {
       const x = ((i - (n - 1) / 2) * w) / n,
         ww = w / n - 0.115,
         door = i === (n - 1) / 2;
-      this.box(x, 1.38, 0.155, ww, 2.58, 0.08, door ? 0x294355 : 0x506975);
+      // Warm light behind the panes after dark.
+      this.box(x, 1.38, 0.155, ww, 2.58, 0.08, door ? 0x294355 : 0x6a6660, 0, door ? 0.5 : 1.5);
       this.box(x, 2.26, 0.208, ww, 0.14, 0.04, dark);
       if (door) {
         this.box(x + 0.35, 1.2, 0.25, 0.055, 0.5, 0.06, gold);
@@ -102,9 +106,11 @@ class Masonry {
           ww * 0.21,
           j === 1 ? 0.45 : 0.28,
           0.04,
-          [cream, accent, gold][j + 1]
+          [cream, accent, gold][j + 1],
+          0,
+          1.1
         );
-      this.box(x, 2.5, 0.21, ww * 0.6, 0.065, 0.05, 0xffde83);
+      this.box(x, 2.5, 0.21, ww * 0.6, 0.065, 0.05, 0xffde83, 0, 7);
     }
     this.label(name, 0, h - 0.43, 0.26, w, 0.87, bg);
     if (awning)
@@ -116,10 +122,7 @@ class Masonry {
       }
   }
   finish(shadows: boolean) {
-    const mesh = new T.Mesh(
-      mergeGeometries(this.parts, false)!,
-      new T.MeshLambertMaterial({ vertexColors: true })
-    );
+    const mesh = new T.Mesh(mergeGeometries(this.parts, false)!, enamel());
     mesh.receiveShadow = true;
     mesh.castShadow = shadows;
     this.group.add(mesh);

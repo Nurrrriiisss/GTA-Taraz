@@ -59,7 +59,8 @@ export class Governor {
       this.scale = t.scale;
       return this.change('scale');
     }
-    this.tierHelps = false;
+    // Neither did, so the limit lies outside the game. Leave the picture alone from now on.
+    this.tierHelps = this.pixelsHelp = false;
     return this.change('raise');
   }
   private watch(pace: number): Order {

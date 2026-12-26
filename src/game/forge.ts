@@ -102,7 +102,7 @@ export class Forge {
     );
   }
   /** A block with rounded edges, which catch the light. */
-  slab(x: number, y: number, z: number, w: number, h: number, d: number, r = 0.02, rx = 0, ry = 0, rz = 0, steps = 2) {
+  slab(x: number, y: number, z: number, w: number, h: number, d: number, r = 0.02, rx = 0, ry = 0, rz = 0, steps = 1) {
     const radius = Math.min(r, w / 2.01, h / 2.01, d / 2.01);
     return this.add(
       new RoundedBoxGeometry(w, h, d, steps, radius).applyMatrix4(

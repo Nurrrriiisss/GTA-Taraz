@@ -283,8 +283,7 @@ export class TarazWorldEngine {
       express: this.trainGroup,
       prepare: (rig) => this.prepare(rig),
     });
-    this.film.prepare(this.camera.aspect);
-    if (this.film.ready) void this.stage.warm(this.camera);
+    this.film.prepare(this.camera);
   }
   private wrapFilm() {
     this.film?.dispose();
@@ -1571,10 +1570,9 @@ export class TarazWorldEngine {
     this.syncNpcRigs();
     this.onHudUpdate(buildHudSnapshot(this.sim));
     // Whatever the title screen left no time for.
-    while (!this.film?.ready) {
-      this.filmWait = 0;
-      this.rehearse();
-    }
+    this.filmWait = 0;
+    this.rehearse();
+    this.film!.hurry();
     this.lastTimeMs = performance.now();
   }
 
@@ -1849,14 +1847,10 @@ export class TarazWorldEngine {
   }
 
   private updateDayNightLighting(hours: number): void {
-    const { street, phase, player } = this.sim;
-    this.stage.setTime(
-      hours,
-      this.storm(),
-      street.weather.kind,
-      phase === 'playing' && !!currentRoom(player),
-      this.windTimeUniform.value
-    );
+    const { street, phase, player } = this.sim,
+      room = phase === 'playing' ? currentRoom(player) : undefined;
+    this.stage.setTime(hours, this.storm(), street.weather.kind, !!room, this.windTimeUniform.value);
+    if (phase !== 'intro') this.stage.indoors(room, player);
     landmarkNight(this.stage.night.value);
   }
 
@@ -1930,6 +1924,7 @@ export class TarazWorldEngine {
       for (const ev of this.sim.events) {
         if (ev.type === 'gunshot') {
           this.audio.playGunshot(ev.intensity);
+          this.stage.flash(1, ev.x, 1.4, ev.z, 11, [26, 16, 7], 0.08);
           continue;
         }
         if (ev.type === 'ricochet') {
@@ -1950,6 +1945,7 @@ export class TarazWorldEngine {
         if (ev.type === 'explosion') {
           const away = Math.hypot(ev.x - this.sim.player.x, ev.z - this.sim.player.z);
           this.audio.playExplosion(Math.max(0.1, 1 - away / 160));
+          this.stage.flash(0, ev.x, 2.6, ev.z, 42, [420, 190, 60], 0.75);
           for (let i = 0; i < 34; i++)
             this.spawnParticle(
               ev.x + (Math.random() - 0.5) * 2,

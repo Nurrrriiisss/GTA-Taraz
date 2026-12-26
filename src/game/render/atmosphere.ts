@@ -10,6 +10,8 @@ import { SHADOW_GLSL } from './shadows';
 //   TZ_SKIN   light scattered under the skin and folds in the cloth, needs the attribute "flesh"
 //   TZ_CAR    dust on the sills and flakes in the paint
 //   TZ_SWEPT  how much snow stays, for streets that traffic keeps clear
+//   TZ_NEON   signs that are switched on after dark, strength
+//   TZ_FLOOR  polished floors of the halls, how clearly they mirror
 //   TZ_FAR    ground and houses beyond the shadow maps, shaded from the plan of the city
 
 /** x night, y wet, z snow, w seconds. */
@@ -38,8 +40,9 @@ export const airUniforms = {
   uSun: { value: new T.Vector3(0, 1, 0) },
   uSunColor: { value: new T.Color(1, 1, 1) },
   uSkyColor: { value: new T.Color(0.5, 0.6, 0.8) },
-  /** x cloud cover, y strength of cloud shadows. */
-  uCloud: { value: new T.Vector2(0, 0.5) },
+  /** Sunlight left under the clouds around the camera, and where that map lies: corner and 1/side. */
+  uCloudMap: { value: BLACK as T.Texture },
+  uCloudRect: { value: new T.Vector3(0, 0, 1) },
   uMirror: { value: BLACK as T.Texture },
   /** xy one pixel of the picture, z strength on wet streets, w strength on polished floors. */
   uMirrorInfo: { value: new T.Vector4(1, 1, 0, 0) },
@@ -90,10 +93,9 @@ export const PARS = /* glsl */ `
 #ifndef TARAZ_AIR
 #define TARAZ_AIR
 uniform vec4 uAir;uniform vec3 uLampColor;uniform vec4 uLandRect;uniform sampler2D uLand;uniform sampler2D uPlan;
-uniform sampler2D uNoise;uniform vec3 uSun;uniform vec3 uSunColor;uniform vec3 uSkyColor;uniform vec2 uCloud;
+uniform sampler2D uNoise;uniform vec3 uSun;uniform vec3 uSunColor;uniform vec3 uSkyColor;uniform sampler2D uCloudMap;uniform vec3 uCloudRect;
 uniform sampler2D uMirror;uniform vec4 uMirrorInfo;uniform vec4 uBulb[2];uniform vec3 uBulbColor[2];uniform vec4 uShelter[2];
 ${NOISE}
-${CLOUDS}
 /** World position and normal of this pixel, for code outside main(). */
 vec3 tzW=vec3(0.);vec3 tzN=vec3(0.,1.,0.);
 /** Standing water and polish of this pixel. */
@@ -101,10 +103,7 @@ float tzPuddle=0.;float tzDamp=0.;float tzPolish=0.;
 vec4 tzLand(vec2 p){return texture2D(uLand,(p-uLandRect.xy)*uLandRect.zw);}
 float tzIgn(vec2 p){return fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715))));}
 /** Sunlight left under the clouds that drift overhead. */
-float tzCloudLight(vec3 w){
-  vec2 q=w.xz/900.+uSun.xz/(max(.08,uSun.y)+.16);
-  return 1.-uCloud.y*smoothstep(CLOUD_LOW,CLOUD_HIGH,tzCloudShape(uNoise,q,uAir.w,0.)+uCloud.x*.3);
-}
+float tzCloudLight(vec3 w){return textureLod(uCloudMap,(w.xz-uCloudRect.xy)*uCloudRect.z,0.).r;}
 /** Tilt a normal by the slopes of a relief laid out in uv. No tangents needed. */
 vec3 tzRelief(vec3 n,vec3 pos,vec2 uv,vec2 slope){
   vec3 q0=dFdx(pos),q1=dFdy(pos),a=cross(q1,n),b=cross(n,q0);vec2 s0=dFdx(uv),s1=dFdy(uv);
@@ -137,6 +136,16 @@ vec3 tzWorld=(vec4(-vViewPosition,0.)*viewMatrix).xyz+cameraPosition;
 vec3 tzUpView=viewMatrix[1].xyz;
 float tzUp=dot(normal,tzUpView);
 tzW=tzWorld;tzN=(vec4(normal,0.)*viewMatrix).xyz;
+#ifdef TZ_NEON
+  totalEmissiveRadiance*=mix(.55,float(TZ_NEON),uAir.x);
+#endif
+#if defined( TZ_FLOOR ) && defined( STANDARD )
+  if(tzUp>.9&&tzWorld.y<.2){
+    float worn=tzFbm(tzWorld.xz*.45);
+    tzPolish=float(TZ_FLOOR)*(1.-.5*smoothstep(.45,.7,worn));
+    roughnessFactor=mix(.16,.42,worn);
+  }
+#endif
 #ifdef TZ_SKIN
 {
   // Folds and weave for cloth, pores and a little oil for skin.
@@ -206,7 +215,7 @@ const LAMPS = /* glsl */ `
     float pool=tzLand(tzWorld.xz).b;
     irradiance+=uLampColor*pool*pool*uAir.x*(.38+.62*max(0.,tzUp))*exp(-max(0.,tzWorld.y-.6)*.2);
   }
-  for(int i=0;i<2;i++){
+  if(uBulb[0].w+uBulb[1].w>0.)for(int i=0;i<2;i++){
     vec3 to=uBulb[i].xyz-tzWorld;float d2=dot(to,to),r2=uBulb[i].w*uBulb[i].w;
     if(d2<r2){
       float fade=1.-d2/r2;
@@ -240,7 +249,7 @@ const FINISH = /* glsl */ `
     float fresnel=.03+.97*pow(1.-facing,5.);
     vec2 wobble=(geometryNormal-tzUpView*dot(geometryNormal,tzUpView)).xy*.05;
     vec3 seen=tzMirror(wobble,mix(.85,.0,still));
-    reflectedLight.indirectSpecular=mix(reflectedLight.indirectSpecular,seen*max(fresnel,.05),gloss*mix(.65,1.,still));
+    reflectedLight.indirectSpecular=mix(reflectedLight.indirectSpecular,seen*max(fresnel,.05+.07*tzPolish),gloss*mix(.65,1.,still));
   }
 }
 #endif

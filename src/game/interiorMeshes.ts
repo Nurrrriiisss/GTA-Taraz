@@ -302,8 +302,12 @@ export function buildInterior(r: Room) {
   for (const [i, items] of batches.entries()) {
     const mat = i
       ? new T.MeshBasicMaterial({ toneMapped: false })
-      : new T.MeshLambertMaterial({ emissive: 0x161923 });
+      : new T.MeshStandardMaterial({ emissive: 0x161923, roughness: 0.66 });
+    // Stone and parquet are polished and mirror the hall.
+    if (!i) mat.defines = { ...mat.defines, TZ_FLOOR: coffee ? '.5' : '.85' };
     const mesh = new T.InstancedMesh(new T.BoxGeometry(), mat, items.length);
+    // Walls and roof keep the sun out.
+    mesh.castShadow = mesh.receiveShadow = !i;
     items.forEach(({ color, matrix }, index) => {
       mesh.setMatrixAt(index, matrix);
       mesh.setColorAt(index, new T.Color(color));

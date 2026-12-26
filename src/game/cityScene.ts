@@ -141,7 +141,8 @@ export function buildCity(stage: Stage, textures: ProceduralTextureSet): City {
   districts.add('glow', lampLight(stage.night));
   districts.add('shade', [...shadeTrees(textures.contactShadowMap), ...lotShadows(TARAZ_BUILDINGS)]);
   const far = buildFarCity(ordinary, TARAZ_TREES, (x, z) => districts.indexAt(x, z), districts.flags);
-  scenery.fixed(...far.meshes);
+  // Each square is dropped where the haze has swallowed it.
+  scenery.add(...far.meshes);
 
   for (const p of TARAZ_PAYNSPRAYS) {
     const bay = buildPayNSprayBay(true);
@@ -199,6 +200,8 @@ function terrain({ scenery, surfaces }: Stage) {
   });
   for (const m of [steppe, ...slabs]) {
     m.receiveShadow = true;
+    // Last of all solid things: whatever stands on the ground has hidden most of it by then.
+    m.renderOrder = m === steppe ? 61 : 60;
     scenery.fixed(m);
   }
 }
@@ -432,11 +435,14 @@ function streets({ districts, surfaces }: Stage) {
     const mesh = new T.Mesh(g, surfaces.road);
     mesh.userData.district = key;
     mesh.receiveShadow = true;
+    mesh.renderOrder = 40;
     districts.add('solid', [mesh]);
   }
   paving.count = paved;
   paving.receiveShadow = true;
-  districts.add('solid', partitionInstances(paving));
+  const strips = partitionInstances(paving);
+  for (const m of strips) m.renderOrder = 50;
+  districts.add('solid', strips);
 
   // Zebra crossings and stop lines where avenues meet.
   for (const r of TARAZ_ROADS) {
@@ -465,7 +471,9 @@ function streets({ districts, surfaces }: Stage) {
     marks.setColorAt(i, tint.setHex(c));
   });
   marks.receiveShadow = true;
-  districts.add('solid', partitionInstances(marks));
+  const painted = partitionInstances(marks);
+  for (const m of painted) m.renderOrder = 30;
+  districts.add('solid', painted);
 }
 
 /** Abai / Kosheney: the ring, its lane marking and the monument in the middle. */

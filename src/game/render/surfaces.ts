@@ -10,7 +10,6 @@ export interface Surfaces {
   plaza: T.MeshStandardMaterial;
   pavement: T.MeshStandardMaterial;
   road: T.MeshStandardMaterial;
-  junction: T.MeshStandardMaterial;
   /** The roundabout lies on top of the streets that meet there. */
   ring: T.MeshStandardMaterial;
   water: T.MeshStandardMaterial;
@@ -21,6 +20,8 @@ export interface Surfaces {
   paint: T.MeshStandardMaterial;
   /** Switch to newly painted maps. */
   use(detail: Detail): void;
+  /** Fewer layers for slow graphics. */
+  lite(on: boolean): void;
   dispose(): void;
 }
 const SPOT = `
@@ -68,6 +69,8 @@ export function createSurfaces(detail: Detail): Surfaces {
           '#include <map_fragment>',
           `{
             vec3 color=vec3(.5);float rough=.9;vec2 slope=vec2(0.);float far=length(vViewPosition);
+            tzGx=dFdx(vSpot);tzGy=dFdy(vSpot);
+            tzTexel=log2(max(length(tzGx),length(tzGy))*float(textureSize(uNoise,0).x)+1e-6);
             ${body}
             tzColor=color;tzRough=rough;tzSlope=slope*${name === 'water' ? '1.' : '(1.-smoothstep(26.,90.,far))'};
             diffuseColor.rgb*=color;
@@ -92,17 +95,26 @@ export function createSurfaces(detail: Detail): Surfaces {
       'ground',
       `vec4 land=tzLand(vSpot);vec4 plan=texture2D(uPlan,(vSpot-uLandRect.xy)*uLandRect.zw);
       if(vSpot.x<uLandRect.x||vSpot.y<uLandRect.y||vSpot.x>uLandRect.x+1./uLandRect.z||vSpot.y>uLandRect.y+1./uLandRect.w){land=vec4(0.,.2,0.,1.);plan=vec4(0.);}
-      float ragged=(tzFbm(vSpot*.55)-.5)*.34+(tzNoise(vSpot*3.1)-.5)*.12;
-      float stone=smoothstep(.45,.56,land.r+ragged);
-      yard(vSpot,land.g,color,rough,slope,far);
-      vec3 paved;float pr;vec2 ps;
-      paving(vSpot,paved,pr,ps,far);
-      // Soil gathers where the paving ends.
-      paved=mix(paved,color,.45*(1.-smoothstep(.5,.85,land.r+ragged*.6)));
-      color=mix(color,paved,stone);rough=mix(rough,pr,stone);slope=mix(slope,ps,stone);
-      float street=smoothstep(.4,.62,plan.g)*smoothstep(150.,260.,far);
-      color=mix(color,vec3(.115,.115,.12)*(.8+.4*tzNoise(vSpot*.03)),street);rough=mix(rough,.86,street);
-      color*=1.-.5*plan.b*(1.-street);`,
+      // Most pixels are plainly grass or plainly stone, and only those between need both.
+      float stone=step(.5,land.r),ragged=0.;
+      if(land.r>.21&&land.r<.86){
+        ragged=(fb(vSpot,.55)-.5)*.34+(nz(vSpot,3.1)-.5)*.12;
+        stone=smoothstep(.45,.56,land.r+ragged);
+      }
+      if(stone<.999)yard(vSpot,land.g,color,rough,slope,far);
+      if(stone>.001){
+        vec3 paved;float pr;vec2 ps;
+        paving(vSpot,paved,pr,ps,far);
+        // Soil gathers where the paving ends.
+        if(stone<.999)paved=mix(paved,color,.45*(1.-smoothstep(.5,.85,land.r+ragged*.6)));
+        color=mix(color,paved,stone);rough=mix(rough,pr,stone);slope=mix(slope,ps,stone);
+      }
+      if(far>150.&&plan.g>.4){
+        float street=smoothstep(.4,.62,plan.g)*smoothstep(150.,260.,far);
+        color=mix(color,vec3(.115,.115,.12)*(.8+.4*nz(vSpot,.03)),street);rough=mix(rough,.86,street);
+        plan.b*=1.-street;
+      }
+      color*=1.-.5*plan.b;`,
       { side: T.DoubleSide, defines: { TZ_FAR: 1 } }
     ),
     park: make('park', 'yard(vSpot,1.,color,rough,slope,far);', lift(-1)),
@@ -151,10 +163,6 @@ export function createSurfaces(detail: Detail): Surfaces {
         extra: 'vLane=lane;vHalf=span;',
       }
     ),
-    junction: make('junction', 'tar(vSpot,color,rough,slope,far);', {
-      ...lift(-1),
-      defines: { TZ_SWEPT: '.12' },
-    }),
     ring: make('ring', 'tar(vSpot,color,rough,slope,far);', { ...lift(-8), defines: { TZ_SWEPT: '.12' } }),
     // The Talas: glacial turquoise. The bed and its caustics show through where it is shallow,
     // the mirrored banks and mountains where the eye meets it at a low angle.
@@ -197,7 +205,14 @@ export function createSurfaces(detail: Detail): Surfaces {
         after: `{
           vec3 v=normalize(vViewPosition);
           float fresnel=.02+.98*pow(1.-saturate(dot(normal,v)),5.);
-          vec3 seen=uMirrorInfo.x<1.?tzMirror(vec2(tzSlope.x*.35,-abs(tzSlope.y)*.3-abs(tzSlope.x)*.1),.04):reflectedLight.indirectSpecular/max(.02,fresnel);
+          // Without a mirror the water shows the sky: haze at the horizon, blue above.
+          float high=abs((vec4(reflect(-v,normal),0.)*viewMatrix).y);
+          #ifdef USE_FOG
+            vec3 above=mix(fogColor,uSkyColor*.9,smoothstep(0.,.75,high));
+          #else
+            vec3 above=uSkyColor*.9;
+          #endif
+          vec3 seen=textureSize(uMirror,0).x>1&&uMirrorInfo.x<1.?tzMirror(vec2(tzSlope.x*.35,-abs(tzSlope.y)*.3-abs(tzSlope.x)*.1),.04):above;
           // The sun breaks into sparks on the crests. The mirror has no such bright point.
           outgoingLight=mix(reflectedLight.directDiffuse+reflectedLight.indirectDiffuse,seen,fresnel*(1.-tzFoam))+reflectedLight.directSpecular*1.4+totalEmissiveRadiance;
         }`,
@@ -246,23 +261,43 @@ export function createSurfaces(detail: Detail): Surfaces {
       maps.tzPavers.value = next.pavers;
       maps.tzTurf.value = next.turf;
     },
+    lite(on) {
+      for (const m of materials) {
+        if (on) m.defines!.TZ_LITE = 1;
+        else delete m.defines!.TZ_LITE;
+      }
+    },
     dispose: () => materials.forEach((m) => m.dispose()),
   };
 }
 
 // Shared by every surface above. Two scales of each tile are blended to hide the repeat.
 const LAYERS = /* glsl */ `
+/** Footprint of this pixel on the ground. Reading textures with it is allowed inside branches. */
+vec2 tzGx,tzGy;float tzTexel;
+vec4 tile(sampler2D m,vec2 p,float s){return textureGrad(m,p*s,tzGx*s,tzGy*s);}
+vec4 turned(sampler2D m,vec2 p,float s,float o){return textureGrad(m,p.yx*s+o,tzGx.yx*s,tzGy.yx*s);}
+/** The baked noise with cells of 1/s metres: one octave, and three. */
+float nz(vec2 p,float s){return textureLod(uNoise,p*s/64.,tzTexel+log2(s/64.)).g;}
+float fb(vec2 p,float s){return textureLod(uNoise,p*s/32.,tzTexel+log2(s/32.)).r;}
 void tar(vec2 p,out vec3 color,out float rough,out vec2 slope,float far){
-  vec4 a=texture2D(tzAsphalt,p/2.3),b=texture2D(tzAsphalt,p.yx/11.7+.31);
-  float patches=tzFbm(p*.045),wide=tzFbm(p*.011+4.);
+  vec4 a=tile(tzAsphalt,p,1./2.3);
+  #ifdef TZ_LITE
+    vec4 b=vec4(.5,.5,.5,0.);
+  #else
+    vec4 b=turned(tzAsphalt,p,1./11.7,.31);
+  #endif
+  float patches=fb(p,.045),wide=fb(p+364.,.011);
   float tone=a.b*.75+b.b*.32;
   color=mix(vec3(.105,.108,.118),vec3(.185,.18,.176),smoothstep(.3,.72,patches))*(.42+tone*1.2);
   // Rectangular repairs in fresher tar, with a seam around them.
   vec2 cell=floor(p/vec2(7.,5.)),f=fract(p/vec2(7.,5.));
-  vec2 in_=min(f-vec2(.12,.2),vec2(.7,.8)-f);float rim=min(in_.x*7.,in_.y*5.);
-  float fix=step(.9,tzHash(cell+17.))*smoothstep(-.02,.02,rim);
+  float fix=0.,seam=0.;
+  if(tzHash(cell+17.)>.9){
+    vec2 in_=min(f-vec2(.12,.2),vec2(.7,.8)-f);float rim=min(in_.x*7.,in_.y*5.);
+    fix=smoothstep(-.02,.02,rim);seam=1.-smoothstep(.0,.07,abs(rim));
+  }
   color*=1.-.26*fix;
-  float seam=step(.9,tzHash(cell+17.))*(1.-smoothstep(.0,.07,abs(rim)));
   // Cracks only open where the street is old.
   float old=smoothstep(.46,.62,wide),crack=max(a.a*old,b.a*smoothstep(.4,.6,patches)*.8)*(1.-fix);
   color*=1.-.55*crack-.4*seam;
@@ -270,19 +305,22 @@ void tar(vec2 p,out vec3 color,out float rough,out vec2 slope,float far){
   slope=(a.rg-.5)*mix(.55,1.,old)+(b.rg-.5)*.35*(1.-fix);
   // A manhole now and then.
   vec2 hole=floor(p/37.);vec2 to=p-(hole+.5+(vec2(tzHash(hole),tzHash(hole+5.))-.5)*.5)*37.;
-  float r=length(to);
-  if(r<.42){
+  float r=dot(to,to);
+  if(r<.177){
+    r=sqrt(r);
     float lid=1.-smoothstep(.36,.38,r),grid=abs(fract(to.x*14.)-.5)+abs(fract(to.y*14.)-.5);
     color=mix(color*.55,vec3(.085,.08,.078)*(.7+.6*smoothstep(.3,.6,grid)),lid);rough=mix(rough,.5,lid);
     slope=mix(slope,vec2(0.),lid);
   }
 }
 void paving(vec2 p,out vec3 color,out float rough,out vec2 slope,float far){
-  vec4 a=texture2D(tzPavers,p/3.2);
-  float wide=tzFbm(p*.06),stain=tzFbm(p*.41+9.);
+  vec4 a=tile(tzPavers,p,1./3.2);
+  float wide=fb(p,.06),stain=fb(p+22.,.41);
   // Slabs were laid in batches: warm limestone, grey concrete and a little rose granite.
   vec3 stone=mix(vec3(.45,.375,.28),vec3(.355,.335,.305),smoothstep(.36,.62,wide));
-  stone=mix(stone,vec3(.43,.3,.235),smoothstep(.62,.74,tzNoise(p*.031+40.))*.6);
+  #ifndef TZ_LITE
+    stone=mix(stone,vec3(.43,.3,.235),smoothstep(.62,.74,nz(p+1290.,.031))*.6);
+  #endif
   color=stone*(.38+a.b*1.02)*(.86+.24*stain);
   color=mix(color,vec3(.12,.11,.085),a.a*.55);
   color=mix(color,vec3(.17,.2,.1),a.a*smoothstep(.52,.7,stain)*.7);
@@ -290,8 +328,13 @@ void paving(vec2 p,out vec3 color,out float rough,out vec2 slope,float far){
   slope=(a.rg-.5)*1.15;
 }
 void yard(vec2 p,float lush,out vec3 color,out float rough,out vec2 slope,float far){
-  vec4 a=texture2D(tzTurf,p/2.9),b=texture2D(tzTurf,p.yx/13.+.4);
-  float n=tzFbm(p*.12),m=tzFbm(p*.031+5.),fine=tzNoise(p*1.7);
+  vec4 a=tile(tzTurf,p,1./2.9);
+  #ifdef TZ_LITE
+    vec4 b=a;float fine=.5;
+  #else
+    vec4 b=turned(tzTurf,p,1./13.,.4);float fine=nz(p,1.7);
+  #endif
+  float n=fb(p,.12),m=fb(p+161.,.031);
   float blade=a.b*.7+b.b*.42;
   float cover=smoothstep(.3,.56,lush*.8+n*.5+(fine-.5)*.2);
   vec3 dry=mix(vec3(.33,.275,.125),vec3(.215,.235,.095),m);

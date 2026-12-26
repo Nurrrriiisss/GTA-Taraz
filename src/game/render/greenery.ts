@@ -2,6 +2,7 @@ import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { partitionInstances } from '../cityMeshes';
 import { withAir } from './atmosphere';
+import { lawnNear } from './land';
 
 // Trees made of leaf clusters with a plain crown for the distance, and grass that follows the camera.
 function random(seed: number) {
@@ -295,11 +296,13 @@ export class Meadow {
     this.mesh.name = 'Meadow';
   }
   update(camera: T.Camera, count: number, high: boolean) {
-    this.mesh.visible = count > 0 && !high;
-    this.mesh.geometry.instanceCount = Math.min(count, this.most);
     // Centre the field ahead of the camera, where the blades are seen.
     const e = camera.matrixWorld.elements,
       k = (FIELD * 0.34) / Math.max(0.2, Math.hypot(e[8], e[10]));
-    this.eye.value.set(e[12] - e[8] * k, 0, e[14] - e[10] * k);
+    const at = this.eye.value.set(e[12] - e[8] * k, 0, e[14] - e[10] * k);
+    // Paved squares and streets pay nothing for grass they do not have.
+    const grows = this.steppe.x ? this.steppe.x > 0.01 : lawnNear(at.x, at.z, FIELD * 0.49);
+    this.mesh.visible = count > 0 && !high && grows;
+    this.mesh.geometry.instanceCount = Math.min(count, this.most);
   }
 }

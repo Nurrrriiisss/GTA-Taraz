@@ -23,14 +23,13 @@ float tzPlanLight(vec3 w,float far){
   return lit;
 }
 float tzFarLight(vec3 w,vec3 n){
-  float rest=1.;
-  #ifdef TZ_FAR
-    rest=tzPlanLight(w,length(w-cameraPosition));
-  #endif
-  if(uShadowInfo.w<.5)return rest;
   vec3 f=(uFarMatrix*vec4(w+n*.4,1.)).xyz;
-  vec2 e=abs(f.xy-.5);float edge=max(e.x,e.y);
-  if(edge>=.5||f.z>=1.)return rest;
+  vec2 e=abs(f.xy-.5);float edge=uShadowInfo.w<.5||f.z>=1.?1.:max(e.x,e.y),rest=1.;
+  // Walking over the plan of the city is dear. Only what the wide map does not cover needs it.
+  #ifdef TZ_FAR
+    if(edge>.44)rest=tzPlanLight(w,length(w-cameraPosition));
+  #endif
+  if(edge>=.5)return rest;
   float t=1./2048.;
   float lit=textureLod(uFarShadow,vec3(f.xy+vec2(-.5,-1.2)*t,f.z),0.)+textureLod(uFarShadow,vec3(f.xy+vec2(1.2,-.5)*t,f.z),0.)
     +textureLod(uFarShadow,vec3(f.xy+vec2(.5,1.2)*t,f.z),0.)+textureLod(uFarShadow,vec3(f.xy+vec2(-1.2,.5)*t,f.z),0.);

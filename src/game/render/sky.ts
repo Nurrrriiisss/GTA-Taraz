@@ -29,7 +29,8 @@ export class SilkSky extends T.Mesh<T.SphereGeometry, T.ShaderMaterial> {
           /** Height of the mountains, 0 for the flat steppe around Astana. */
           alps: { value: 1 },
         },
-        defines: { TOP: PANORAMA.top.toFixed(3) },
+        // Looks towards the sun through the clouds, see setTier().
+        defines: { TOP: PANORAMA.top.toFixed(3), DEPTHS: 4 },
         side: T.BackSide,
         depthWrite: false,
         fog: false,
@@ -62,7 +63,12 @@ export class SilkSky extends T.Mesh<T.SphereGeometry, T.ShaderMaterial> {
               // How much cloud lies between this spot and the sun decides how bright it is.
               vec2 to=sun.xz/(max(.1,sun.y)+.16)-q;to*=min(1.,1.3/max(.001,length(to)));
               float thick=0.;
-              for(int i=1;i<=4;i++)thick+=max(0.,tzCloudShape(uNoise,q+to*float(i)*.2,time,lod+.5)+rise-CLOUD_LOW);
+              // The two large octaves carry the shade. The fine one only matters at the edge.
+              for(int i=1;i<=DEPTHS;i++){
+                vec2 s=q+to*float(i)*.8/float(DEPTHS);
+                thick+=max(0.,textureLod(uNoise,s*.055+wind,lod+.5).a*.71+textureLod(uNoise,s*.19-wind*1.6,lod+.5).a*.29+rise-CLOUD_LOW);
+              }
+              thick*=4./float(DEPTHS);
               float lit=exp(-thick*4.6),edge=1.-smoothstep(CLOUD_LOW,CLOUD_HIGH+.1,shape);
               vec3 dark=mix(zenith*.42+haze*.36,vec3(.02,.028,.06),night);
               vec3 body=mix(dark,bright*1.12,lit*(.8+.2*edge));
@@ -120,6 +126,12 @@ export class SilkSky extends T.Mesh<T.SphereGeometry, T.ShaderMaterial> {
     // Behind opaque geometry, so the depth test skips every covered pixel.
     this.renderOrder = 100;
   }
+  /** Fewer looks through the clouds for slow graphics. */
+  detail(depths: number) {
+    if (this.material.defines.DEPTHS === depths) return;
+    this.material.defines.DEPTHS = depths;
+    this.material.needsUpdate = true;
+  }
   update(look: Look, haze: T.Color, sun: T.Vector3, moon: T.Vector3, cover: number, time: number) {
     const u = this.material.uniforms;
     u.zenith.value.setRGB(...look.zenith);
@@ -136,6 +148,62 @@ export class SilkSky extends T.Mesh<T.SphereGeometry, T.ShaderMaterial> {
     this.maps.forEach((m) => m.dispose());
     this.geometry.dispose();
     this.material.dispose();
+  }
+}
+
+/** The shade of the drifting clouds on the ground, painted into a small map now and then. */
+export class CloudShade {
+  private target = new T.WebGLRenderTarget(256, 256, {
+    format: T.RedFormat,
+    depthBuffer: false,
+    minFilter: T.LinearFilter,
+    magFilter: T.LinearFilter,
+  });
+  private quad = new T.Mesh(new T.PlaneGeometry(2, 2));
+  private stage = new T.Scene();
+  private flat = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private cloud = new T.Vector2();
+  private pass: T.ShaderMaterial;
+  private wait = 0;
+  private side = 4096;
+  constructor(private renderer: T.WebGLRenderer) {
+    const u = airUniforms;
+    this.pass = new T.ShaderMaterial({
+      uniforms: { uNoise: u.uNoise, uSun: u.uSun, uAir: u.uAir, uCloudRect: u.uCloudRect, cloud: { value: this.cloud } },
+      vertexShader: 'varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
+      fragmentShader: `varying vec2 v;uniform sampler2D uNoise;uniform vec3 uSun,uCloudRect;uniform vec4 uAir;uniform vec2 cloud;
+        ${CLOUDS}
+        void main(){
+          vec2 q=(uCloudRect.xy+v/uCloudRect.z)/900.+uSun.xz/(max(.08,uSun.y)+.16);
+          gl_FragColor=vec4(1.-cloud.y*smoothstep(CLOUD_LOW,CLOUD_HIGH,tzCloudShape(uNoise,q,uAir.w,0.)+cloud.x*.3),0.,0.,1.);
+        }`,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.quad.material = this.pass;
+    this.quad.frustumCulled = false;
+    this.stage.add(this.quad);
+    u.uCloudMap.value = this.target.texture;
+  }
+  /** Paint it again with the next frame, for example after a cut. */
+  forget() {
+    this.wait = 0;
+  }
+  update(at: T.Vector3, cover: number, strength: number) {
+    if (this.wait-- > 0) return;
+    this.wait = 7;
+    const r = this.renderer,
+      keep = r.getRenderTarget();
+    this.cloud.set(cover, strength);
+    airUniforms.uCloudRect.value.set(at.x - this.side / 2, at.z - this.side / 2, 1 / this.side);
+    r.setRenderTarget(this.target);
+    r.render(this.stage, this.flat);
+    r.setRenderTarget(keep);
+  }
+  dispose() {
+    this.target.dispose();
+    this.pass.dispose();
+    this.quad.geometry.dispose();
   }
 }
 

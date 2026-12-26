@@ -103,8 +103,11 @@ export class Film {
     this.root.position.set(LOT.x, 0, LOT.z);
     crew.stage.scene.add(this.root);
     this.nurislam = crew.prepare(buildPlayerCharacterMesh(crew.textures, true));
-    this.dimash = crew.prepare(buildNpcCharacterMesh('dimash', crew.textures, true));
+    // On the train he is a student with a backpack like everybody else.
+    this.dimash = crew.prepare(buildNpcCharacterMesh('dimash', crew.textures, true, undefined, { hasAk47OnBack: false }));
     this.takes = this.script().sort((a, b) => a.at - b.at);
+    this.todo = this.plan();
+    this.nurislam.root.visible = this.dimash.root.visible = false;
   }
   /** The set of one place, built when it is first needed. */
   private set(name: SetName, build: (root: T.Group) => void) {
@@ -672,24 +675,55 @@ export class Film {
   }
   private current: Take | null = null;
 
-  private waiting: Take[] | null = null;
-  /** Everything is built and has been on the graphics card once. */
+  private todo: { build: boolean; run(): void }[];
+  private compiling = false;
+  /** Every set stands, and every shader and buffer has been on the graphics card. */
   get ready() {
-    return this.waiting?.length === 0;
+    return !this.todo.length && !this.compiling;
   }
   /**
-   * Get one more take ready: build its sets and send them to the graphics card, so no cut
-   * stutters. Call it now and then behind the title screen. Leaves no trace in the picture.
+   * One more step towards that, so no cut stutters: first the sets, then all shaders at once in
+   * the background, then a glance at every take. Call it now and then behind the title screen.
    */
-  prepare(aspect: number) {
-    this.waiting ??= [...this.takes];
-    const take = this.waiting.shift();
-    if (!take) return;
-    const c = new T.PerspectiveCamera(50, aspect, 0.18, 3800);
-    this.play(take.at + 0.1, c);
-    c.updateMatrixWorld();
-    this.crew.stage.prime(c);
-    this.rest();
+  prepare(camera: T.PerspectiveCamera) {
+    if (this.compiling) return;
+    this.scout = camera;
+    this.todo.shift()?.run();
+  }
+  /** The player will not wait: build what is missing and leave the rest to the first frame. */
+  hurry() {
+    for (const { build, run } of this.todo.splice(0)) if (build) run();
+    this.compiling = false;
+  }
+  private scout!: T.PerspectiveCamera;
+  private plan() {
+    const names = new Set(this.takes.flatMap((t) => t.set));
+    return [
+      ...[...names].map((name) => ({
+        build: true,
+        run: () => {
+          this.build(name);
+          this.sets.get(name)!.visible = false;
+        },
+      })),
+      {
+        build: false,
+        run: () => {
+          this.compiling = true;
+          void this.crew.stage.warm(this.scout).then(() => (this.compiling = false));
+        },
+      },
+      ...this.takes.map((take) => ({
+        build: false,
+        run: () => {
+          const c = new T.PerspectiveCamera(50, this.scout.aspect, 0.18, 3800);
+          this.play(take.at + 0.1, c);
+          c.updateMatrixWorld();
+          this.crew.stage.prime(c);
+          this.rest();
+        },
+      })),
+    ];
   }
   /** Hand the stage back to the game. */
   rest() {

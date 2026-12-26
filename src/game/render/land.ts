@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { GROUNDS, LANDMARKS } from '../landmarks';
+import { BUSINESSES } from '../places';
 import {
   TARAZ_BUILDINGS,
   TARAZ_COURTYARDS,
@@ -141,6 +142,13 @@ export function bakeLand() {
         pz = z + Math.cos(a) * 1.95;
       c.drawImage(pool, px - 19, pz - 19, 38, 38);
     }
+    // Shop windows light the pavement in front of them.
+    for (const b of BUSINESSES) {
+      const px = b.x + Math.sin(b.yaw) * 3,
+        pz = b.z + Math.cos(b.yaw) * 3,
+        r = 5 + b.w * 0.45;
+      c.drawImage(pool, px - r, pz - r, r * 2, r * 2);
+    }
     // The globe lamps of station.ts.
     for (const u of [-30, -15, 15, 30]) {
       const p = stationPoint(u, -30.6);
@@ -172,4 +180,24 @@ export function bakeLand() {
     }
   });
   landTexture.needsUpdate = planTexture.needsUpdate = true;
+  // The same map on the processor, in coarse cells: does any grass grow around here?
+  const cv = document.createElement('canvas');
+  cv.width = Math.ceil(LAND.w / CELL);
+  cv.height = Math.ceil(LAND.d / CELL);
+  const c = cv.getContext('2d', { alpha: false, willReadFrequently: true })!;
+  c.drawImage(landTexture.image as HTMLCanvasElement, 0, 0, cv.width, cv.height);
+  const { data } = c.getImageData(0, 0, cv.width, cv.height);
+  lawn = { w: cv.width, h: cv.height, green: new Uint8Array(cv.width * cv.height) };
+  // The limits of the grass shader in render/greenery.ts.
+  for (let i = 0; i < lawn.green.length; i++) lawn.green[i] = data[i * 4 + 1] > 78 && data[i * 4] < 118 ? 1 : 0;
+}
+const CELL = 8;
+let lawn = { w: 0, h: 0, green: new Uint8Array(0) };
+/** Whether grass can grow within `reach` metres of a place in the city. */
+export function lawnNear(x: number, z: number, reach: number) {
+  const at = (v: number, from: number) => Math.floor((v - from) / CELL);
+  for (let j = Math.max(0, at(z - reach, LAND.z)); j <= Math.min(lawn.h - 1, at(z + reach, LAND.z)); j++)
+    for (let i = Math.max(0, at(x - reach, LAND.x)); i <= Math.min(lawn.w - 1, at(x + reach, LAND.x)); i++)
+      if (lawn.green[j * lawn.w + i]) return true;
+  return false;
 }

@@ -1,27 +1,38 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { withAir } from './render/atmosphere';
 
 // A small mason's kit. Parts are placed in local space, coloured per vertex and
 // merged into one mesh per finish, so a whole landmark costs a handful of draw calls.
 export type Finish = 'stone' | 'brick' | 'glass' | 'gloss' | 'pane';
 let finishes: Record<Finish, T.MeshStandardMaterial> | undefined;
-function brickwork() {
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 128;
-  const c = cv.getContext('2d')!;
-  c.fillStyle = '#b9b0a4';
-  c.fillRect(0, 0, 128, 128);
-  for (let row = 0; row < 8; row++)
-    for (let i = -1; i < 4; i++) {
-      const tone = 214 + ((row * 37 + i * 61 + 400) % 41);
-      c.fillStyle = `rgb(${tone},${tone - 5},${tone - 11})`;
-      c.fillRect(i * 32 + (row % 2) * 16 + 1, row * 16 + 1, 30, 14);
-    }
-  const map = new T.CanvasTexture(cv);
-  map.wrapS = map.wrapT = T.RepeatWrapping;
-  map.colorSpace = T.SRGBColorSpace;
-  map.anisotropy = 4;
-  return map;
+/** Brick courses or trowelled plaster in relief, in metres. The colour comes from the vertices. */
+function relief(m: T.MeshStandardMaterial, kind: 'brick' | 'stone') {
+  m.name = 'landmark ' + kind;
+  m.onBeforeCompile = (s) => {
+    withAir(s);
+    s.vertexShader = ('varying vec2 vCourse;\n' + s.vertexShader).replace(
+      '#include <uv_vertex>',
+      '#include <uv_vertex>\nvCourse=uv*vec2(1.7,1.2);'
+    );
+    const brick = kind === 'brick';
+    s.fragmentShader = ('varying vec2 vCourse;vec4 tzStone;\nuniform sampler2D tzBrick;uniform sampler2D tzPlaster;\n' + s.fragmentShader)
+      .replace(
+        '#include <map_fragment>',
+        brick
+          ? `tzStone=texture2D(tzBrick,vCourse/4.32);float stain=tzFbm(vCourse*.31);
+            diffuseColor.rgb*=mix((.55+.9*tzStone.b)*(.8+.34*stain),1.08,tzStone.a*.7);`
+          : `tzStone=texture2D(tzPlaster,vCourse/4.);float stain=tzFbm(vCourse*.23);
+            diffuseColor.rgb*=(.84+.26*stain)*(.82+.36*tzStone.b);`
+      )
+      .replace('#include <roughnessmap_fragment>', `float roughnessFactor=${brick ? '.82+.14*tzStone.a' : '.9-.2*tzStone.b'};`)
+      .replace(
+        '#include <normal_fragment_maps>',
+        `normal=tzRelief(normal,-vViewPosition,vCourse,(tzStone.rg-.5)*${brick ? '1.5' : '.8'}*(1.-smoothstep(30.,90.,length(vViewPosition))));`
+      );
+  };
+  m.customProgramCacheKey = () => 'taraz-landmark-' + kind;
+  return m;
 }
 export function finishMaterials() {
   if (finishes) return finishes;
@@ -32,8 +43,8 @@ export function finishMaterials() {
       ...p,
     });
   return (finishes = {
-    stone: make({ roughness: 0.82 }),
-    brick: make({ roughness: 0.88, map: brickwork() }),
+    stone: relief(make({ roughness: 0.82 }), 'stone'),
+    brick: relief(make({ roughness: 0.88 }), 'brick'),
     glass: make({ roughness: 0.16, metalness: 0.55 }),
     gloss: make({ roughness: 0.36, metalness: 0.28 }),
     // Window panes glow from inside after sunset.

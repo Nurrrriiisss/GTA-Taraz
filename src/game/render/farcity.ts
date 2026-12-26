@@ -7,7 +7,7 @@ import { RIDGE, roofColor, roofRise, WALL_GLSL, WALL_LAYOUT, WALL_PLACE, WALL_VA
 // The rest of Taraz, out to the haze. Every house and tree of the city stands in here a second
 // time in its simplest form, in squares of a kilometre with one draw call each. Districts that
 // are drawn in full detail raise a flag, and their copies fold up in the vertex shader.
-const SQUARE = 1024;
+const SQUARE = 512;
 const HIDE = /* glsl */ `
 #include <begin_vertex>
 if(texelFetch(uNear,ivec2(int(far.x+.5),0),0).r>.5)transformed=vec3(0.,-9e3,0.);`;

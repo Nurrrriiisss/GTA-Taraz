@@ -144,7 +144,12 @@ export function tunnel(stage: Stage) {
       f.ink(0xffb45e, 0.4, 0, 14).slab(x, 4.24, z * 3.83, 0.78, 0.15, 0.06, 0.03, z * 0.6);
     }
   for (const z of [-1, 1]) f.ink(0x1c1e21, 0.8).rod([ENTRY, 3.4, z * 4.42], [EXIT, 3.4, z * 4.42], 0.05, 0.05, 6);
-  root.add(f.mesh('Tunnel', true, enamel({}, T.DoubleSide)));
+  const floor = new T.Mesh(
+    new T.PlaneGeometry(ENTRY - EXIT + 24, R * 2).rotateX(-Math.PI / 2).translate((ENTRY + EXIT) / 2, 0.02, 0),
+    stage.surfaces.ballast
+  );
+  floor.receiveShadow = true;
+  root.add(floor, f.mesh('Tunnel', true, enamel({}, T.DoubleSide)));
   return root;
 }
 

@@ -183,9 +183,11 @@ export function buildVehicleMesh(
     metalness: 0.34,
     roughness: 0.285,
     clearcoat: 0.48,
-    clearcoatRoughness: 0.25,
+    clearcoatRoughness: 0.12,
     side: T.DoubleSide,
   });
+  // Dust on the sills, uneven polish and a rim of sky light: render/atmosphere.ts
+  paintMaterial.defines = { ...paintMaterial.defines, TZ_CAR: '1.', TZ_RIM: '.55' };
   const tailLightMaterial = new T.MeshStandardMaterial({
     color: 0xd31e1a,
     emissive: 0xff1910,
@@ -669,15 +671,17 @@ export function buildVehicleMesh(
     } else lettering(bodyGroup, title, 0.96, 0.162, 0, base + 0.168, frontZ - 0.029, 0, '#16344f', '#fff6b9');
   }
   paint.mount(bodyGroup, paintMaterial, 'Bodywork', castShadows);
-  trim.mount(bodyGroup, solid(), 'Trim and fittings', castShadows);
+  // Trim and wheels share a material, so the engine can draw them together.
+  const fittings = solid(0.24);
+  trim.mount(bodyGroup, fittings, 'Trim and fittings', castShadows);
   glass.mount(
     bodyGroup,
     new T.MeshStandardMaterial({
       vertexColors: true,
       side: T.DoubleSide,
-      roughness: 0.32,
-      metalness: 0.08,
-      envMapIntensity: 0.32,
+      roughness: 0.07,
+      metalness: 0.15,
+      envMapIntensity: 1.15,
     }),
     'Glazing'
   );
@@ -685,13 +689,12 @@ export function buildVehicleMesh(
   tails.mount(bodyGroup, tailLightMaterial, 'Brake lights');
   const wheels: T.Group[] = [],
     pivots: T.Group[] = [];
-  const wheelMat = solid(0.31);
   for (const s of [1, -1]) {
     const geo = wheel(R, s, sports, bus || truck || suv);
     for (const z of [ax, -ax]) {
       const pivot = new T.Group(),
         spin = new T.Group(),
-        tire = new T.Mesh(geo, wheelMat);
+        tire = new T.Mesh(geo, fittings);
       tire.castShadow = castShadows;
       pivot.position.set(s * (W - (bus || truck || suv ? 0.13 : 0.105)), R, z);
       pivot.name = z > 0 ? 'Steering knuckle' : 'Rear axle';

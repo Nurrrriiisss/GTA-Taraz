@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { partitionInstances } from '../cityMeshes';
+import { withAir } from './atmosphere';
 
 // Trees made of leaf clusters with a plain crown for the distance, and grass that follows the camera.
 function random(seed: number) {
@@ -134,11 +135,14 @@ function plainCrown(blobs: Blob[]) {
   g.setAttribute('color', new T.BufferAttribute(colors, 3));
   return g;
 }
+/** Gusts travel over the land as bands of the baked noise, so whole rows of trees lean together. */
+const GUST = `
+float gust(vec2 at){return textureLod(uNoise,at*.0021+vec2(-uAir.w*.011,uAir.w*.004),0.).r*1.5-.35;}`;
 const SWAY = `#include <begin_vertex>
   float sway=max(0.,position.y-2.4)*.017;
-  float phase=instanceMatrix[3].x*.14+instanceMatrix[3].z*.11;
-  transformed.x+=sin(uAir.w*1.3+phase+position.y*.4)*sway+sin(uAir.w*4.1+position.x*3.+phase)*sway*.35;
-  transformed.z+=cos(uAir.w*1.05+phase)*sway*.7;`;
+  float phase=instanceMatrix[3].x*.14+instanceMatrix[3].z*.11,wind=gust(instanceMatrix[3].xz);
+  transformed.x+=(wind*2.2+sin(uAir.w*1.3+phase+position.y*.4)*(.5+wind))*sway+sin(uAir.w*4.1+position.x*3.+phase)*sway*(.2+wind*.4);
+  transformed.z+=cos(uAir.w*1.05+phase)*sway*(.3+wind*.7);`;
 export interface Trees {
   trunks: T.InstancedMesh[];
   near: T.InstancedMesh[];
@@ -155,8 +159,12 @@ export function buildTrees(spots: readonly (readonly [number, number])[], bark: 
   const plain = new T.MeshLambertMaterial({ vertexColors: true });
   plain.name = 'crown';
   for (const m of [leaves, plain]) {
+    m.defines = { TZ_SSS: m === leaves ? '1.' : '.5' };
     m.onBeforeCompile = (s) => {
-      s.vertexShader = 'uniform vec4 uAir;\n' + s.vertexShader.replace('#include <begin_vertex>', SWAY);
+      withAir(s);
+      s.vertexShader =
+        `uniform vec4 uAir;uniform sampler2D uNoise;${GUST}\n` +
+        s.vertexShader.replace('#include <begin_vertex>', SWAY);
       // Both faces of a leaf card use the crown's own normal. Sunlight also shines through.
       if (m === leaves)
         s.fragmentShader = s.fragmentShader.replace(
@@ -167,7 +175,7 @@ export function buildTrees(spots: readonly (readonly [number, number])[], bark: 
     m.customProgramCacheKey = () => 'taraz-' + m.name;
   }
   const trunkGeo = new T.CylinderGeometry(0.13, 0.3, 4.4, 7).translate(0, 2.2, 0);
-  const wood = new T.MeshStandardMaterial({ map: bark, roughness: 0.95 });
+  const wood = new T.MeshStandardMaterial({ map: bark, bumpMap: bark, bumpScale: 2.4, roughness: 0.95 });
   const kinds = [
     { list: [] as number[], near: leafyCrown(ROUND, 88, 1.75, 5), far: plainCrown(ROUND) },
     { list: [] as number[], near: leafyCrown(POPLAR, 70, 1.35, 9), far: plainCrown(POPLAR) },
@@ -235,22 +243,27 @@ export class Meadow {
     for (let i = 0; i < spot.length; i++) spot[i] = rnd();
     g.setAttribute('spot', new T.InstancedBufferAttribute(spot, 4));
     const m = new T.MeshLambertMaterial({ side: T.DoubleSide });
+    m.defines = { TZ_SSS: '.9' };
     m.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, { eye: this.eye });
+      withAir(s);
+      s.uniforms.eye = this.eye;
       s.vertexShader =
         `attribute vec4 spot;attribute float tip;uniform vec3 eye;varying vec3 vBlade;
-        uniform vec4 uAir,uLandRect;uniform sampler2D uLand;\n` +
+        uniform vec4 uAir,uLandRect;uniform sampler2D uLand,uPlan,uNoise;${GUST}\n` +
         s.vertexShader.replace(
           '#include <begin_vertex>',
           `const float F=${FIELD.toFixed(1)};
           vec2 at=mod(spot.xy*F-eye.xz,F)-F*.5+eye.xz;
-          vec4 land=texture2D(uLand,(at-uLandRect.xy)*uLandRect.zw);
-          float grow=smoothstep(.5,.75,land.g+(spot.z-.5)*.35)*(1.-smoothstep(.2,.42,land.r))*smoothstep(.75,.95,land.a);
+          vec2 here=(at-uLandRect.xy)*uLandRect.zw;
+          vec4 land=textureLod(uLand,here,0.);
+          float grow=smoothstep(.5,.75,land.g+(spot.z-.5)*.35)*(1.-smoothstep(.2,.42,land.r))*(1.-smoothstep(.08,.3,textureLod(uPlan,here,0.).b));
           grow*=1.-smoothstep(F*.3,F*.49,distance(at,eye.xz));
           float c=cos(spot.w*6.283),n=sin(spot.w*6.283);
           vec3 transformed=position*(.6+spot.z*.8)*grow;
           transformed.xz=mat2(c,n,-n,c)*transformed.xz;
-          transformed.x+=sin(uAir.w*2.1+at.x*.6+at.y*.4)*.06*tip*grow;
+          float wind=gust(at);
+          transformed.x+=(wind*.16+sin(uAir.w*3.1+at.x*1.6+at.y*1.4)*.035)*tip*grow;
+          transformed.y-=wind*wind*.05*tip*grow;
           transformed+=vec3(at.x,-.05,at.y);
           if(grow<.02)transformed.y=-9.;
           float hue=fract(spot.z*7.3+spot.w);

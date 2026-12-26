@@ -10,42 +10,53 @@ import {
   stationPoint,
 } from '../tarazMapData';
 
-// One map of the whole city, painted once at start from the street data.
-// R paved, G greenery, B light of the street lamps, A free ground (0 under buildings).
+// Two maps of the whole city, painted once at start from the street data.
+// Land:  R paved, G greenery, B light of the street lamps.
+// Plan:  R height of the roofs (255 is 40 m), G asphalt, B houses and the narrow strip around them.
 export const LAND = { x: -2100, z: -2740, w: 5520, d: 3780 };
 const W = 2048,
   H = Math.round((W * LAND.d) / LAND.w),
   K = W / LAND.w;
 
-export const landTexture = new T.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1);
-landTexture.magFilter = T.LinearFilter;
-landTexture.minFilter = T.LinearFilter;
-// Lit materials share this one texture instead of cloning it. See atmosphere.ts.
-landTexture.clone = () => landTexture as never;
+const chart = () => {
+  const map = new T.Texture();
+  map.flipY = false;
+  map.magFilter = T.LinearFilter;
+  map.minFilter = T.LinearMipmapLinearFilter;
+  map.generateMipmaps = true;
+  map.anisotropy = 4;
+  return map;
+};
+export const landTexture = chart();
+export const planTexture = chart();
 
-function layer(paint: (c: CanvasRenderingContext2D) => void) {
+function sheet(paint: (c: CanvasRenderingContext2D) => void) {
   const cv = document.createElement('canvas');
   cv.width = W;
   cv.height = H;
-  const c = cv.getContext('2d', { willReadFrequently: true })!;
+  const c = cv.getContext('2d', { alpha: false })!;
   c.fillStyle = '#000';
   c.fillRect(0, 0, W, H);
   c.setTransform(K, 0, 0, K, -LAND.x * K, -LAND.z * K);
   paint(c);
-  return c.getImageData(0, 0, W, H).data;
+  return cv;
 }
-/** A soft round stamp, `level` at the centre. */
-function stamp(level: number) {
+type Channel = 0 | 1 | 2;
+const ink = (channel: Channel, v: number) =>
+  `rgb(${[0, 1, 2].map((i) => (i === channel ? Math.round(v) : 0)).join()})`;
+/** A soft round stamp in one channel, `level` at the centre. */
+function stamp(channel: Channel, level: number) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = 32;
   const c = cv.getContext('2d')!,
     g = c.createRadialGradient(16, 16, 0, 16, 16, 16);
-  for (let i = 0; i <= 8; i++) g.addColorStop(i / 8, `rgba(255,255,255,${level * (1 - i / 8) ** 1.7})`);
+  for (let i = 0; i <= 8; i++) g.addColorStop(i / 8, ink(channel, 255 * level * (1 - i / 8) ** 1.7));
   c.fillStyle = g;
-  c.fillRect(0, 0, 32, 32);
+  c.beginPath();
+  c.arc(16, 16, 16, 0, Math.PI * 2);
+  c.fill();
   return cv;
 }
-const grey = (v: number) => `rgb(${v},${v},${v})`;
 function box(c: CanvasRenderingContext2D, x: number, z: number, w: number, d: number, yaw = 0) {
   const s = Math.sin(yaw),
     k = Math.cos(yaw);
@@ -64,31 +75,38 @@ function outline(c: CanvasRenderingContext2D, edge: readonly (readonly number[])
   for (const [x, z] of edge) c.lineTo(x, z);
   c.fill();
 }
+/** Streets of one width share a path, which draws several times faster than line by line. */
 function streets(c: CanvasRenderingContext2D, margin: number, shade: string) {
+  const widths = new Map<number, Path2D>();
+  for (const r of TARAZ_ROADS) {
+    let path = widths.get(r.width);
+    if (!path) widths.set(r.width, (path = new Path2D()));
+    path.moveTo(r.x1, r.z1);
+    path.lineTo(r.x2, r.z2);
+  }
   c.strokeStyle = shade;
   c.lineCap = 'round';
-  for (const r of TARAZ_ROADS) {
-    c.lineWidth = r.width + margin * 2;
-    c.beginPath();
-    c.moveTo(r.x1, r.z1);
-    c.lineTo(r.x2, r.z2);
-    c.stroke();
+  for (const [width, path] of widths) {
+    c.lineWidth = width + margin * 2;
+    c.stroke(path);
   }
 }
 
 export function bakeLand() {
   const tall = TARAZ_BUILDINGS.filter((b) => b.h >= 9);
-  const paved = layer((c) => {
-    streets(c, 6.5, grey(110));
-    streets(c, 3.6, grey(255));
-    c.fillStyle = grey(120);
+  landTexture.image = sheet((c) => {
+    // Paving first, painted over itself. The other channels are then added on top.
+    streets(c, 6.5, ink(0, 110));
+    streets(c, 3.6, ink(0, 255));
+    c.fillStyle = ink(0, 120);
     for (const b of tall) box(c, b.x, b.z, b.w + 13, b.d + 13, b.yaw);
-    c.fillStyle = grey(255);
+    c.fillStyle = ink(0, 255);
     for (const b of tall) box(c, b.x, b.z, b.w + 5, b.d + 5, b.yaw);
     for (const s of LANDMARKS) {
       const k = Math.cos(s.yaw),
         n = Math.sin(s.yaw);
-      for (const [u, v, w, d] of s.open) box(c, s.x + u * k + v * n, s.z - u * n + v * k, w + 10, d + 10, s.yaw);
+      for (const [u, v, w, d] of s.open)
+        box(c, s.x + u * k + v * n, s.z - u * n + v * k, w + 10, d + 10, s.yaw);
     }
     // The station square and its platforms are stone from the street to the rails.
     const from = stationPoint(0, -30);
@@ -101,29 +119,23 @@ export function bakeLand() {
       c.fill();
     }
     for (const g of GROUNDS) {
-      c.fillStyle = g.kind === 'park' ? grey(0) : grey(255);
+      c.fillStyle = ink(0, g.kind === 'park' ? 0 : 255);
       outline(c, g.edge);
     }
-  });
-  const green = layer((c) => {
-    c.fillStyle = grey(96);
-    c.fillRect(LAND.x, LAND.z, LAND.w, LAND.d);
     c.globalCompositeOperation = 'lighter';
-    const yard = stamp(0.34),
-      shade = stamp(0.5);
+    c.fillStyle = ink(1, 96);
+    c.fillRect(LAND.x, LAND.z, LAND.w, LAND.d);
+    const yard = stamp(1, 0.34),
+      shade = stamp(1, 0.5),
+      pool = stamp(2, 0.95);
     for (const b of TARAZ_BUILDINGS) {
       const r = Math.max(b.w, b.d) * 0.5 + (b.h < 9 ? 11 : 17);
       c.drawImage(yard, b.x - r, b.z - r, r * 2, r * 2);
     }
     for (const [x, z] of TARAZ_TREES) c.drawImage(shade, x - 10, z - 10, 20, 20);
-    c.globalCompositeOperation = 'source-over';
-    c.fillStyle = grey(255);
+    c.fillStyle = ink(1, 255);
     for (const g of GROUNDS) if (g.kind === 'park') outline(c, g.edge);
     for (const [x, z, w, d] of TARAZ_COURTYARDS) box(c, x, z, w, d);
-  });
-  const lamps = layer((c) => {
-    c.globalCompositeOperation = 'lighter';
-    const pool = stamp(0.95);
     for (const [x, z, a] of TARAZ_STREETLIGHTS) {
       const px = x + Math.sin(a) * 1.95,
         pz = z + Math.cos(a) * 1.95;
@@ -135,26 +147,29 @@ export function bakeLand() {
       c.drawImage(pool, p.x - 17, p.z - 17, 34, 34);
     }
   });
-  const free = layer((c) => {
-    c.fillStyle = grey(255);
-    c.fillRect(LAND.x, LAND.z, LAND.w, LAND.d);
+  planTexture.image = sheet((c) => {
+    for (const b of TARAZ_BUILDINGS) {
+      c.fillStyle = ink(0, Math.min(255, (b.h / 40) * 255));
+      box(c, b.x, b.z, b.w, b.d, b.yaw);
+    }
+    for (const s of LANDMARKS) {
+      const k = Math.cos(s.yaw),
+        n = Math.sin(s.yaw);
+      for (const [u, v, w, d, h, turn] of s.solids) {
+        c.fillStyle = ink(0, Math.min(255, (h / 40) * 255));
+        box(c, s.x + u * k + v * n, s.z - u * n + v * k, w, d, s.yaw + (turn ?? 0));
+      }
+    }
+    c.globalCompositeOperation = 'lighter';
+    streets(c, 0, ink(1, 255));
     for (const [grow, v] of [
-      [4.5, 205],
-      [2.5, 130],
-      [0.4, 0],
+      [4.5, 50],
+      [2.5, 75],
+      [0.4, 255],
     ]) {
-      c.fillStyle = grey(v);
+      c.fillStyle = ink(2, v);
       for (const b of TARAZ_BUILDINGS) box(c, b.x, b.z, b.w + grow, b.d + grow, b.yaw);
     }
   });
-  const data = new Uint8Array(W * H * 4);
-  for (let i = 0; i < data.length; i += 4) {
-    data[i] = paved[i];
-    data[i + 1] = green[i];
-    data[i + 2] = lamps[i];
-    data[i + 3] = free[i];
-  }
-  landTexture.dispose();
-  landTexture.image = { data, width: W, height: H };
-  landTexture.needsUpdate = true;
+  landTexture.needsUpdate = planTexture.needsUpdate = true;
 }

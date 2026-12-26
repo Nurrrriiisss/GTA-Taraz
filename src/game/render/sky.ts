@@ -1,53 +1,19 @@
 import * as T from 'three';
+import { airUniforms, CLOUDS } from './atmosphere';
 import { PANORAMA, paintRange } from './mountains';
 import type { Look } from './palette';
 
 // The sky of the Talas valley: layered cloud, a sun or moon, stars and the snowy Alatau in the south.
 // It is drawn behind solid geometry, and once more into a small cube map for reflections.
-function cloudNoise() {
-  const n = 256,
-    data = new Uint8Array(n * n);
-  let seed = 4711;
-  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  const sum = new Float32Array(n * n);
-  let weight = 0;
-  for (let cells = 6, amp = 1; cells <= 96; cells *= 2, amp *= 0.52) {
-    const grid = Float32Array.from({ length: cells * cells }, rnd);
-    weight += amp;
-    for (let y = 0; y < n; y++)
-      for (let x = 0; x < n; x++) {
-        const u = (x / n) * cells,
-          v = (y / n) * cells,
-          i = Math.floor(u),
-          j = Math.floor(v);
-        const s = (u - i) ** 2 * (3 - 2 * (u - i)),
-          t = (v - j) ** 2 * (3 - 2 * (v - j));
-        const at = (a: number, b: number) => grid[(b % cells) * cells + (a % cells)];
-        const top = at(i, j) + (at(i + 1, j) - at(i, j)) * s,
-          low = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * s;
-        sum[y * n + x] += amp * (top + (low - top) * t);
-      }
-  }
-  for (let i = 0; i < data.length; i++) data[i] = Math.min(255, (sum[i] / weight) * 255);
-  const map = new T.DataTexture(data, n, n, T.RedFormat);
-  map.wrapS = map.wrapT = T.RepeatWrapping;
-  map.magFilter = T.LinearFilter;
-  map.minFilter = T.LinearMipmapLinearFilter;
-  map.generateMipmaps = true;
-  map.needsUpdate = true;
-  return map;
-}
-
 export class SilkSky extends T.Mesh<T.SphereGeometry, T.ShaderMaterial> {
   private maps: T.DataTexture[];
   constructor() {
-    const clouds = cloudNoise(),
-      range = paintRange();
+    const range = paintRange();
     super(
       new T.SphereGeometry(2100, 32, 20),
       new T.ShaderMaterial({
         uniforms: {
-          clouds: { value: clouds },
+          uNoise: airUniforms.uNoise,
           range: { value: range.view },
           crest: { value: range.crest },
           zenith: { value: new T.Color() },
@@ -67,10 +33,11 @@ export class SilkSky extends T.Mesh<T.SphereGeometry, T.ShaderMaterial> {
         fog: false,
         vertexShader: `varying vec3 ray;
         void main(){ray=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-        fragmentShader: `uniform sampler2D clouds,range,crest;uniform vec3 zenith,haze,tint,sun,moon;
+        fragmentShader: `uniform sampler2D uNoise,range,crest;uniform vec3 zenith,haze,tint,sun,moon;
         uniform float night,glow,cover,time,disc;varying vec3 ray;
         float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
-        float n(vec2 p){return texture2D(clouds,p).r;}
+        ${CLOUDS}
+        float n(vec2 p){return textureLod(uNoise,p,0.).a;}
         void main(){
           vec3 p=normalize(ray);
           float up=max(0.,p.y),towards=max(0.,dot(p,sun)),day=1.-night;
@@ -81,21 +48,26 @@ export class SilkSky extends T.Mesh<T.SphereGeometry, T.ShaderMaterial> {
           sky+=tint*(pow(towards,90.)*.5+pow(towards,900.)*2.5)*day*(1.-cover);
           float clear=1.;
           if(p.y>.015){
-            // Two decks at different heights drift at different speeds.
-            vec2 q=p.xz/(p.y+.16);
-            vec2 wind=vec2(time*.0011,time*.0005);
-            float shape=n(q*.055+wind)*.66+n(q*.19-wind*1.6)*.25+n(q*.61+wind*2.)*.09;
-            float mass=smoothstep(.53,.7,shape+cover*.3);
-            float inner=smoothstep(.53,.84,shape);
-            float ahead=n((q-sun.xz*.55)*.055+wind)*.66+n((q-sun.xz*.55)*.19-wind*1.6)*.25+.045;
-            float lit=clamp(.62+(shape-ahead)*3.4,0.,1.);
-            float veil=smoothstep(.5,.78,n(vec2(q.x*.03,q.y*.11)+wind*.5))*.32;
-            vec3 dark=mix(zenith*.55+haze*.3,vec3(.02,.028,.06),night);
-            vec3 bright=mix(tint*.62+haze*.42,vec3(.09,.12,.22),night);
-            vec3 body=mix(dark,bright,lit*(1.-inner*.35))+tint*pow(towards,9.)*(1.-inner)*.5*day;
-            float fade=smoothstep(.02,.17,p.y);
+            // The same clouds shade the ground, see tzCloudLight().
+            vec2 q=p.xz/(p.y+.16),wind=vec2(time*.0011,time*.0005);
+            float lod=clamp(log2(.2/p.y),0.,3.5),rise=cover*.3;
+            float shape=tzCloudShape(uNoise,q,time,lod)+rise;
+            float mass=smoothstep(CLOUD_LOW,CLOUD_HIGH,shape),fade=smoothstep(.02,.17,p.y);
+            float veil=smoothstep(.5,.78,n(vec2(q.x*.03,q.y*.11)+wind*.5))*.3;
+            vec3 bright=mix(tint*.6+haze*.4,vec3(.1,.13,.23),night);
             sky=mix(sky,bright,veil*fade*(1.-cover));
-            sky=mix(sky,body,mass*fade*.94);
+            if(mass>.003){
+              // How much cloud lies between this spot and the sun decides how bright it is.
+              vec2 to=sun.xz/(max(.1,sun.y)+.16)-q;to*=min(1.,1.3/max(.001,length(to)));
+              float thick=0.;
+              for(int i=1;i<=4;i++)thick+=max(0.,tzCloudShape(uNoise,q+to*float(i)*.2,time,lod+.5)+rise-CLOUD_LOW);
+              float lit=exp(-thick*4.6),edge=1.-smoothstep(CLOUD_LOW,CLOUD_HIGH+.1,shape);
+              vec3 dark=mix(zenith*.42+haze*.36,vec3(.02,.028,.06),night);
+              vec3 body=mix(dark,bright*1.12,lit*(.8+.2*edge));
+              // Silver lining: thin edges in front of the sun let its light through.
+              body+=tint*pow(towards,7.)*edge*lit*1.1*day;
+              sky=mix(sky,body,mass*fade*.95);
+            }
             clear=1.-mass*fade;
           }
           // Stars, a faint Milky Way and a moon with maria.
@@ -141,7 +113,7 @@ export class SilkSky extends T.Mesh<T.SphereGeometry, T.ShaderMaterial> {
         }`,
       })
     );
-    this.maps = [clouds, range.view, range.crest];
+    this.maps = [range.view, range.crest];
     this.frustumCulled = false;
     // Behind opaque geometry, so the depth test skips every covered pixel.
     this.renderOrder = 100;
@@ -182,6 +154,10 @@ export class SkyProbe {
       new T.MeshBasicMaterial({ fog: false })
     );
     this.ground.position.y = -30;
+  }
+  /** Paint the reflections again at the next chance. */
+  forget() {
+    this.last = '';
   }
   update(key: string, look: Look): T.Texture | null {
     if (key === this.last) return null;

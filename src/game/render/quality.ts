@@ -2,62 +2,106 @@
 export type Level = 'low' | 'medium' | 'high';
 export type Choice = Level | 'auto';
 export interface Tier {
-  /** Multisampling of the scene buffer. */
+  /** Multisampling of the scene buffer. Tiers without it smooth edges in the last pass. */
   samples: number;
-  /** Shadow map edge in texels, 0 turns shadows off. */
+  /** 64-bit colour. The others store light in 32 bits, which halves the memory traffic. */
+  wide: boolean;
+  /** Edge of the detail maps in texels. */
+  detailMap: number;
+  /** Shadow map around the player: edge in texels (0 is off) and half its side in metres. */
   shadow: number;
-  /** Half the side of the shadowed square around the player, in metres. */
   shadowReach: number;
+  /** Edges that widen with the distance to the caster. */
+  soft: boolean;
+  /** Shadows of houses and trees further out, redrawn only when something moved. */
+  farShadow: number;
+  farReach: number;
   /** Ambient occlusion taps per pixel, 0 turns it off. */
   ao: number;
   bloom: boolean;
-  shafts: boolean;
+  /** Steps through the volumetric fog, 0 turns it off. */
+  fog: number;
+  /** Size of the planar reflection relative to the picture, 0 turns it off. */
+  mirror: number;
+  /** Streets reflect the city in the rain, not only the river. */
+  wetMirror: boolean;
   grass: number;
-  /** How far whole blocks, building details and leafy trees are drawn, in metres. */
+  /** Full detail, then the simplified city up to the haze, in metres. */
   range: number;
+  horizon: number;
+  /** Balconies, chimneys and leafy trees, in metres. */
   detail: number;
   leaves: number;
+  /** Limits of the picture: device pixels per CSS pixel and millions of pixels shaded. */
   pixelRatio: number;
+  megapixels: number;
 }
 export const TIERS: Record<Level, Tier> = {
   low: {
     samples: 0,
+    wide: false,
+    detailMap: 256,
     shadow: 0,
     shadowReach: 0,
+    soft: false,
+    farShadow: 0,
+    farReach: 0,
     ao: 0,
     bloom: false,
-    shafts: false,
+    fog: 0,
+    mirror: 0,
+    wetMirror: false,
     grass: 0,
-    range: 530,
-    detail: 110,
+    range: 230,
+    horizon: 1100,
+    detail: 90,
     leaves: 45,
     pixelRatio: 1,
+    megapixels: 1.3,
   },
   medium: {
-    samples: 2,
+    samples: 0,
+    wide: false,
+    detailMap: 512,
     shadow: 2048,
-    shadowReach: 64,
-    ao: 7,
+    shadowReach: 42,
+    soft: false,
+    farShadow: 1024,
+    farReach: 190,
+    ao: 6,
     bloom: true,
-    shafts: false,
+    fog: 8,
+    mirror: 0.34,
+    wetMirror: false,
     grass: 5000,
-    range: 560,
-    detail: 180,
+    range: 300,
+    horizon: 1600,
+    detail: 150,
     leaves: 90,
-    pixelRatio: 1.25,
+    pixelRatio: 1.5,
+    megapixels: 2.1,
   },
   high: {
     samples: 4,
-    shadow: 4096,
-    shadowReach: 96,
-    ao: 12,
+    wide: true,
+    detailMap: 1024,
+    shadow: 2048,
+    shadowReach: 48,
+    soft: true,
+    farShadow: 2048,
+    farReach: 240,
+    ao: 11,
     bloom: true,
-    shafts: true,
+    fog: 14,
+    mirror: 0.5,
+    wetMirror: true,
     grass: 14000,
-    range: 700,
-    detail: 280,
+    range: 400,
+    horizon: 2400,
+    detail: 260,
     leaves: 150,
-    pixelRatio: 1.75,
+    pixelRatio: 2,
+    megapixels: 3.7,
   },
 };
 /** 60 frames a second leave 16.7 ms. The dev overlay turns red past these counts. */

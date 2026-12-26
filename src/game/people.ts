@@ -7,6 +7,8 @@ export type FaceMood = 'happy' | 'cheerful' | 'calm';
 
 export interface CharacterVisualRig {
   service?: { gun: THREE.Group; flash: THREE.Mesh; trace: THREE.Mesh };
+  /** Colour of the bare skin. */
+  skin: number;
   root: THREE.Group;
   upperBody: THREE.Group;
   headGroup: THREE.Group;
@@ -659,6 +661,8 @@ function buildHuman(
   upperBody.name = 'Spine';
   headGroup.name = 'Head';
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.83, side: THREE.DoubleSide });
+  // Fresnel rim light, scattering under the skin and folds in the cloth: render/atmosphere.ts
+  mat.defines = { ...mat.defines, TZ_SKIN: 1, TZ_RIM: '1.' };
   const faceMat = new THREE.MeshBasicMaterial({
     map: moodToFaceTexture(spec.mood, textures),
     transparent: true,
@@ -879,6 +883,7 @@ function buildHuman(
   root.add(upperBody, leftLeg, rightLeg);
   return {
     root,
+    skin: spec.skinColor,
     upperBody,
     headGroup,
     faceMat,

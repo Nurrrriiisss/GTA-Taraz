@@ -300,12 +300,13 @@
   font: 600 12px Oswald, system-ui;
   max-width: min(44vw, 330px);
   color: white;
-  background: #101218ba;
+  background: var(--glass);
+  box-shadow: inset 0 0 0 1px var(--hair);
   letter-spacing: 0.03em;
   padding: 5px 10px;
 }
 .now-playing:hover {
-  background: #101218f2;
+  background: #1c2549f2;
 }
 .now-playing kbd {
   font: 700 10px/16px system-ui;
@@ -476,4 +477,18 @@
     animation: none;
     transform: scaleY(0.7);
   }
+}
+
+.levels {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.deck .levels button {
+  justify-content: center;
+  padding-inline: 4px;
+}
+.deck .levels button[aria-pressed='true'] {
+  background: var(--sun);
+  color: #11151d;
 }

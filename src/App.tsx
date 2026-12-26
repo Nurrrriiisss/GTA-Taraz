@@ -61,7 +61,8 @@ export default function App() {
       setBroken(true);
       return;
     }
-    loader?.remove();
+    // The loading screen stays until the first picture is there.
+    void engine.ready.then(() => loader?.remove());
     engineRef.current = engine;
     if (import.meta.env.DEV) (window as unknown as { __taraz?: TarazWorldEngine }).__taraz = engine;
 
@@ -348,6 +349,8 @@ export default function App() {
             setMissionsOpen(true);
           }}
           radio={engineRef.current!.radio}
+          graphics={() => engineRef.current!.graphics()}
+          onGraphics={(choice) => engineRef.current!.setGraphics(choice)}
           onResume={handleResume}
           onRestart={handleRestart}
           onTitle={handleReturnToTitle}

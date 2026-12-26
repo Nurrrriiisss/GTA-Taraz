@@ -2,6 +2,7 @@ import * as T from 'three';
 import type { WorldSimState } from './vehiclePhysics';
 import { getPlayerVehicle } from './vehiclePhysics';
 import { vehicleSpec } from './response';
+import { airUniforms } from './render/atmosphere';
 
 // Two overlapping beams painted once. One instanced draw lights the road for every
 // moving car. Only the player's car also carries a real lamp for walls and people.
@@ -36,6 +37,8 @@ export function headlightPool(realLamp: boolean) {
   // Row zero of the texture sits at the bumper and the last row far ahead, along +Z.
   const plane = new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).rotateY(Math.PI).translate(0, 0, 0.5);
   const material = new T.MeshBasicMaterial({
+    // Light adds up in linear space here, so a little goes a long way.
+    color: new T.Color(0.42, 0.36, 0.26),
     map: beamTexture(),
     transparent: true,
     blending: T.AdditiveBlending,
@@ -75,8 +78,19 @@ export function headlightPool(realLamp: boolean) {
       root.count = n;
       root.visible = n > 0;
       if (n) root.instanceMatrix.needsUpdate = true;
-      if (!spot) return;
       const car = on ? getPlayerVehicle(sim) : null;
+      // The same lamps draw a beam where there is fog or dust in the air. The film has its own.
+      const beam = airUniforms.uBeam.value;
+      if (sim.phase !== 'intro') beam.w = 0;
+      if (car) {
+        const ahead = vehicleSpec(car).length / 2,
+          s = Math.sin(car.yaw),
+          c = Math.cos(car.yaw);
+        beam.set(car.x + s * ahead, 0.75 + car.y, car.z + c * ahead, 55);
+        airUniforms.uBeamDir.value.set(s, -0.03, c, 0.94);
+        airUniforms.uBeamColor.value.setRGB(7 * night, 6.2 * night, 4.8 * night);
+      }
+      if (!spot) return;
       // Keep the lamp in the scene at zero power: adding one mid-game recompiles every shader.
       spot.intensity = car ? 46 * night : 0;
       if (!car) return;

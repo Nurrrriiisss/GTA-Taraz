@@ -27,6 +27,18 @@ export class TarazAudioEngine {
   private playingCue: AudioBufferSourceNode | null = null;
   private cueVersion = 0;
   private cuePending = false;
+  /**
+   * Unpack the music of the film ahead of time, so its first note comes with the first picture.
+   * This needs no click, because an offline context makes no sound.
+   */
+  public prepare() {
+    this.score ??= (() => {
+      const bytes = Uint8Array.from(atob(arrivalCue.split(',')[1]), (ch) => ch.charCodeAt(0));
+      return new OfflineAudioContext(2, 1, 44100).decodeAudioData(bytes.buffer);
+    })();
+    // Whoever plays the song deals with a failure. See departure().
+    this.score.catch(() => {});
+  }
   public departure(active: boolean, elapsed: number) {
     const ctx = this.ctx,
       master = this.masterGain;
@@ -42,11 +54,8 @@ export class TarazAudioEngine {
     this.cuePending = true;
     const version = ++this.cueVersion;
     const begin = performance.now();
-    if (!this.score) {
-      const bytes = Uint8Array.from(atob(arrivalCue.split(',')[1]), (ch) => ch.charCodeAt(0));
-      this.score = ctx.decodeAudioData(bytes.buffer);
-    }
-    void this.score
+    this.prepare();
+    void this.score!
       .then((buffer) => {
         if (version !== this.cueVersion) return;
         this.cuePending = false;

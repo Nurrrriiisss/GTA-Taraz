@@ -2,7 +2,7 @@
 
 The base map keeps the connected streets, bridge decks, railway service, river, traffic, everyday storefronts and the activities used by the simulation. The friends arrive on Platform 1 at Taraz Railway Station. Mission checkpoints and token locations use the same street network as the GPS. Open the city guide with M and click a street to plan a route.
 
-The playable city is a stylized interpretation. Astana and the open steppe in the arrival film are sets. They are separate from the drivable Taraz map.
+The playable city is a stylized interpretation. The animated Astana departure is an illustrated introduction. It is separate from the drivable Taraz map.
 
 ## Map data and regeneration
 

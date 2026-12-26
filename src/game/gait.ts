@@ -1,6 +1,6 @@
 import type { CharacterVisualRig } from './people';
 
-// Poses of the jointed figures, shared by the game and the film.
+// Poses of the jointed figures.
 
 /** Walk, run, stand or cheer. `walkCycle` grows with the way travelled, one step per half turn. */
 export function gait(
@@ -89,26 +89,5 @@ export function gait(
     rig.rightArm.rotation.z = 0.05;
     rig.leftForearm.rotation.x = -0.14;
     rig.rightForearm.rotation.x = -0.14;
-  }
-}
-/** On a seat whose top is `seat` metres above the feet of the figure. Hands rest on the knees. */
-export function sit(rig: CharacterVisualRig, seat: number, lean = 0) {
-  rig.shadowDisc.visible = false;
-  rig.upperBody.position.set(0, seat - 0.8, 0);
-  rig.upperBody.rotation.set(lean, 0, 0);
-  for (const [leg, shin] of [
-    [rig.leftLeg, rig.leftShin],
-    [rig.rightLeg, rig.rightShin],
-  ]) {
-    leg.position.y = seat + 0.04;
-    leg.rotation.x = -Math.PI * 0.48;
-    shin.rotation.x = Math.PI * 0.46;
-  }
-  for (const [arm, fore, side] of [
-    [rig.leftArm, rig.leftForearm, -1],
-    [rig.rightArm, rig.rightForearm, 1],
-  ] as const) {
-    arm.rotation.set(-0.5, 0, side * 0.08);
-    fore.rotation.set(-0.75, 0, -side * 0.12);
   }
 }

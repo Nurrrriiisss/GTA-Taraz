@@ -368,7 +368,7 @@ export class StreetFx {
     private spawn: Spawn
   ) {
     this.hand.add(...Object.values(this.weapons), this.flash);
-    // Empty hands until update() knows what is held. The film never calls it.
+    // Empty hands until update() knows what is held. The arrival never calls it.
     for (const o of this.hand.children) o.visible = false;
     this.hand.position.set(0, -0.275, 0.015);
     this.flash.visible = false;

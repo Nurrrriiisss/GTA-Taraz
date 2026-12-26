@@ -23,7 +23,6 @@ import * as THREE from 'three';
 import { beacon, glows, Puffs } from './render/effects';
 import { fuse, sleepWhenHidden } from './render/fuse';
 import { Governor } from './render/governor';
-import { Film, type Frame } from './film/film';
 import { Meadow } from './render/greenery';
 import { FrameMeter } from './render/meter';
 import {
@@ -151,13 +150,7 @@ export class TarazWorldEngine {
   private stage: Stage;
   private meadow: Meadow;
   private meter = new FrameMeter();
-  private governor = new Governor(
-    // A new tier means new shaders. The film must not stop for them.
-    () => this.choice === 'auto' && this.sim.phase === 'playing' && lowerLevel(this.level) !== null
-  );
-  /** The arrival film. It is built behind the title screen and struck after the last shot. */
-  private film: Film | null = null;
-  private filmWait = 0;
+  private governor = new Governor(() => this.choice === 'auto' && lowerLevel(this.level) !== null);
   /** The level before the last step down, in case it has to be undone. */
   private before: Level | null = null;
 
@@ -218,7 +211,7 @@ export class TarazWorldEngine {
   private storm() {
     return this.sim.phase === 'title' || this.sim.phase === 'intro' ? 0 : this.sim.street.weather.amount;
   }
-  private drawScene(frame?: Frame) {
+  private drawScene() {
     if (this.sim.phase === 'intro' || this.sim.phase === 'title') {
       for (const group of [this.missionStartBeacons, this.collectibleMeshes, this.pickupMeshes])
         for (const marker of Object.values(group)) marker.visible = false;
@@ -230,7 +223,7 @@ export class TarazWorldEngine {
           false;
     } else this.safehouseMarker.visible = true;
     this.wake.update(this.playerRig, this.sim.player, this.sim.elapsedTime);
-    if (!frame) animateExpress(this.trainGroup, this.sim);
+    animateExpress(this.trainGroup, this.sim);
     this.headlights.update(this.sim, this.camera.position, this.stage.night.value);
     this.crowd?.update(
       this.camera.position,
@@ -246,11 +239,6 @@ export class TarazWorldEngine {
     this.camera.updateMatrixWorld();
     this.meadow.update(this.camera, tier.grass, this.camera.position.y > 26);
     // The sharp shadows belong a little ahead of the player, where the eye is.
-    if (frame) {
-      this.stage.draw({ ...frame, camera: this.camera, focus: this.focus.set(...frame.focus) });
-      this.meter.count(this.stage.calls, this.stage.triangles, this.level);
-      return;
-    }
     const e = this.camera.matrixWorld.elements,
       flat = Math.hypot(e[8], e[10]) || 1,
       ahead = tier.shadowReach * 0.36;
@@ -272,25 +260,8 @@ export class TarazWorldEngine {
 
   /** Focus of the last shots. It opens up as the player takes over. */
   private arrivalLens: { focus: number; blur: number } | null = null;
-  /** Build the film piece by piece while the title screen is up. */
-  private rehearse() {
-    if (this.film?.ready || this.filmWait-- > 0) return;
-    this.filmWait = 5;
-    this.film ??= new Film({
-      stage: this.stage,
-      textures: this.textures,
-      meadow: this.meadow,
-      express: this.trainGroup,
-      prepare: (rig) => this.prepare(rig),
-    });
-    this.film.prepare(this.camera);
-  }
-  private wrapFilm() {
-    this.film?.dispose();
-    this.film = null;
-    this.camera.near = 0.18;
-    this.camera.updateProjectionMatrix();
-  }
+  /** The station has been drawn once behind the animated intro. */
+  private stationReady = false;
 
   /** The player's choice, and the tier it leads to on this GPU. */
   public graphics(): { choice: Choice; level: Level } {
@@ -1570,11 +1541,7 @@ export class TarazWorldEngine {
     this.syncVehicleRigs();
     this.syncNpcRigs();
     this.onHudUpdate(buildHudSnapshot(this.sim));
-    // Whatever the title screen left no time for.
-    this.filmWait = 0;
-    this.rehearse();
-    this.film!.hurry();
-    this.lastTimeMs = performance.now();
+    this.stationReady = false;
   }
 
   // Progress is written after every milestone. A visit without one never touches the save.
@@ -1837,7 +1804,6 @@ export class TarazWorldEngine {
   }
 
   private arrive() {
-    this.wrapFilm();
     this.stage.jumped();
     this.updateMusic();
     document.body.dataset.state = 'playing';
@@ -1851,7 +1817,7 @@ export class TarazWorldEngine {
     const { street, phase, player } = this.sim,
       room = phase === 'playing' ? currentRoom(player) : undefined;
     this.stage.setTime(hours, this.storm(), street.weather.kind, !!room, this.windTimeUniform.value);
-    if (phase !== 'intro') this.stage.indoors(room, player);
+    this.stage.indoors(room, player);
     landmarkNight(this.stage.night.value);
   }
 
@@ -1870,12 +1836,10 @@ export class TarazWorldEngine {
 
     // One clock drives the river, the trees, the grass and the clouds.
     this.windTimeUniform.value += dt;
-    if (this.sim.phase !== 'intro' || this.sim.introElapsed >= ARRIVAL_START)
-      this.updateDayNightLighting(this.sim.phase === 'title' ? 16.6 : this.sim.timeOfDayHours);
+    this.updateDayNightLighting(this.sim.phase === 'title' ? 16.6 : this.sim.timeOfDayHours);
 
     if (this.sim.phase === 'title') {
       this.sim.elapsedTime += dt;
-      this.rehearse();
       this.coverCamera(this.sim.elapsedTime);
       this.trainGroup.position.set(TRAIN_REST_X, 0, TRAIN_REST_Z);
 
@@ -1891,17 +1855,21 @@ export class TarazWorldEngine {
       const introFinished = stepIntroCutscene(this.sim, rawDt);
       if (introFinished) this.arrive();
       else if (this.sim.introElapsed >= ARRIVAL_START) {
-        if (this.film) this.wrapFilm();
+        // Clouds and shadows of the hidden picture below are a minute old by now.
+        if (this.stationReady) this.stage.jumped();
+        this.stationReady = false;
         this.arrivalCamera(this.sim.introElapsed);
       } else {
-        this.keepPace(rawDt);
-        const frame = this.film!.play(this.sim.introElapsed, this.camera);
-        this.updateDayNightLighting(this.film!.hours);
-        this.syncVehicleRigs();
-        this.syncNpcRigs();
-        this.playerRig.root.visible = false;
-        this.drawScene(frame);
-        this.scheduleNextFrame();
+        // No hidden WebGL redraws underneath the opaque 2D sequence, except for one: the station,
+        // while the intro still fades in from black. That sends it to the graphics card, so the
+        // change to 3D does not stutter.
+        if (!this.stationReady && this.sim.introElapsed > 0.1) {
+          this.stationReady = true;
+          this.stage.jumped();
+          this.arrivalCamera(ARRIVAL_START);
+          this.drawScene();
+        }
+        this.frameId = requestAnimationFrame(this.tick);
         return;
       }
     } else {
@@ -2526,7 +2494,6 @@ export class TarazWorldEngine {
     this.radio.dispose();
     this.audio.dispose();
     this.textures.dispose();
-    this.film?.dispose();
     this.stage.dispose();
     this.meter.dispose();
 

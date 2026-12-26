@@ -35,8 +35,6 @@ export interface Picture {
   speed: number;
   still: number;
   film?: Lens | null;
-  /** 1 fades the picture to black, -1 to white. */
-  dark?: number;
   /** Exposure in multiples of the hour. */
   gain?: number;
 }
@@ -335,13 +333,12 @@ export class Post {
         cover: { value: 0 },
         time: { value: 0 },
         film: { value: 0 },
-        dark: { value: 0 },
         speed: { value: new T.Vector2() },
         toWorld: this.toWorld,
         before: this.before,
       },
       /* glsl */ `${DEPTH}uniform sampler2D map,ao,bloom,fog,soft;uniform vec2 texel,speed;
-      uniform float exposure,glow,night,cover,time,film,dark;uniform vec3 tint,sun;uniform mat4 toWorld,before;
+      uniform float exposure,glow,night,cover,time,film;uniform vec3 tint,sun;uniform mat4 toWorld,before;
       // ACES filmic tone mapping: the fit of the reference and output transforms by Stephen Hill.
       vec3 aces(vec3 c){
         const mat3 into=mat3(.59719,.07600,.02840,.35458,.90834,.13383,.04823,.01566,.83777);
@@ -393,7 +390,6 @@ export class Post {
         c=max(mix(vec3(l),c,1.24-.2*cover-.2*night),0.);
         vec2 q=v-.5;
         c*=1.-dot(q,q)*.44;
-        c=mix(c,vec3(1.,.97,.9)*step(dark,0.),abs(dark));
         c=mix(c*12.92,1.055*pow(max(c,1e-5),vec3(1./2.4))-.055,step(.0031308,c));
         // A little grain stops the evening sky from banding.
         c+=(fract(sin(dot(gl_FragCoord.xy+fract(time)*61.,vec2(12.9898,78.233)))*43758.5453)-.5)*(.006+.012*film);
@@ -501,14 +497,6 @@ export class Post {
     const done = r.compileAsync(scene, camera);
     r.setRenderTarget(null);
     return done;
-  }
-  private speck: T.WebGLRenderTarget | null = null;
-  /** Draw into a speck of the same format as the picture: buffers and textures get uploaded. */
-  prime(scene: T.Scene, camera: T.Camera) {
-    this.speck ??= new T.WebGLRenderTarget(8, 8, this.colour(this.tier.wide));
-    this.renderer.setRenderTarget(this.speck);
-    this.renderer.render(scene, camera);
-    this.renderer.setRenderTarget(null);
   }
   /** Change the tier while the game runs. */
   setTier(tier: Tier) {
@@ -625,7 +613,6 @@ export class Post {
     f.tint.value.setRGB(...look.key);
     f.cover.value = p.cover;
     f.time.value = p.time;
-    f.dark.value = p.dark ?? 0;
     f.speed.value.set(this.seenBefore && this.tier.wide ? p.speed : 0, p.still);
     if (this.tier.samples || !this.tier.bloom) this.draw(this.finish, null);
     else {
@@ -642,7 +629,6 @@ export class Post {
     this.seenBefore = false;
   }
   dispose() {
-    this.speck?.dispose();
     this.scene.depthTexture?.dispose();
     for (const t of [
       this.scene,

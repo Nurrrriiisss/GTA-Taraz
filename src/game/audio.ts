@@ -28,7 +28,7 @@ export class TarazAudioEngine {
   private cueVersion = 0;
   private cuePending = false;
   /**
-   * Unpack the music of the film ahead of time, so its first note comes with the first picture.
+   * Unpack the music of the intro ahead of time, so its first note comes with the first picture.
    * This needs no click, because an offline context makes no sound.
    */
   public prepare() {

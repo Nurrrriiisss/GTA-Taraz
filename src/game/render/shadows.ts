@@ -68,9 +68,7 @@ float getShadow(sampler2DShadow map,vec2 size,float intensity,float bias,float r
       if(deep)lit=0.;
       else if(count>.5){
         float gap=(c.z-sum/count)*uShadowInfo.y;
-        // A close-up shot covers a small patch, and its shadows stay crisp to match.
-        float zoom=min(1.,uShadowInfo.z/84.);
-        float wide=clamp(gap*.05,.03*zoom,.9*zoom)*metre;
+        float wide=clamp(gap*.05,.03,.9)*metre;
         lit=0.;
         for(int i=0;i<TAPS;i++){
           vec2 o=vogelDiskSample(i,TAPS,spin)*wide;
@@ -208,21 +206,12 @@ export class SunShadows {
     this.farMap.setSize(size, size);
     this.farAt.x = 1e9;
   }
-  /** Half the side of the sharp map in metres. Close-ups of small things need a small one. */
-  setReach(d = this.tier.shadowReach || 40) {
-    const c = this.light.shadow.camera;
-    if (c.right === d) return;
-    c.left = c.bottom = -d;
-    c.right = c.top = d;
-    c.updateProjectionMatrix();
-    this.info.z = d * 2;
-  }
   /** Point the light at a place, snapped to whole texels so edges do not crawl. */
-  aim(x: number, z: number, dir: T.Vector3, y = 0) {
+  aim(x: number, z: number, dir: T.Vector3) {
     const texel = this.tier.shadow ? this.info.z / this.tier.shadow : 0.1;
     // Snap in the plane of the map. World axes would still slide under a turning sun.
     _turn.lookAt(dir, _origin, T.Object3D.DEFAULT_UP);
-    const at = this.light.target.position.set(x, y, z);
+    const at = this.light.target.position.set(x, 0, z);
     for (const axis of [0, 1]) {
       _axis.setFromMatrixColumn(_turn, axis);
       const along = at.dot(_axis);

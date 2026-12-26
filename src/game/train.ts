@@ -20,7 +20,7 @@ export function animateExpress(group: T.Group, s: WorldSimState) {
   door.position.x = intro ? -1.52 * open : 0;
 }
 /** Put every carriage on the mapped line, with coach 02 near `metres` from its west end. */
-export function followLine(group: T.Group, metres: number) {
+function followLine(group: T.Group, metres: number) {
   group.position.set(0, 0, 0);
   group.rotation.y = 0;
   group.children.forEach((coach, i) => {

@@ -79,9 +79,9 @@ export function headlightPool(realLamp: boolean) {
       root.visible = n > 0;
       if (n) root.instanceMatrix.needsUpdate = true;
       const car = on ? getPlayerVehicle(sim) : null;
-      // The same lamps draw a beam where there is fog or dust in the air. The film has its own.
+      // The same lamps draw a beam where there is fog or dust in the air.
       const beam = airUniforms.uBeam.value;
-      if (sim.phase !== 'intro') beam.w = 0;
+      beam.w = 0;
       if (car) {
         const ahead = vehicleSpec(car).length / 2,
           s = Math.sin(car.yaw),

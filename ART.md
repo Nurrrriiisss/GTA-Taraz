@@ -54,7 +54,7 @@ Hours, colours, light power, exposure and haze are one table in `src/game/render
 | `greenery.ts` | Elms, pyramid poplars, grass around the camera |
 | `shadows.ts`, `mirror.ts` | Sun shadows in three rings, and the mirrored city |
 | `sky.ts`, `mountains.ts` | Clouds and their shade, sun, moon, stars, the snowy Alatau |
-| `fuse.ts` | Merges the joints of people, cars and horses into one mesh |
+| `fuse.ts` | Merges the joints of people and cars into one mesh |
 | `effects.ts` | Smoke, sparks, fire and the mission beacons |
 | `post.ts` | Contact shade, fog, bloom, depth of field, film curve, colour grade |
 | `meter.ts` | Frame meter |
@@ -81,12 +81,12 @@ Target: 60 frames a second, 16.7 ms.
 | Pixels shaded, at most | 1.25 M | 1.75 M | 3.7 M |
 
 - **Budget per frame:** 700 draw calls and 1.5 million triangles, shadows and reflections included.
-- **Batching.** A district is one draw call per material. People, cars and horses are one skinned mesh per material. The train is 24 meshes.
+- **Batching.** A district is one draw call per material. People and cars are one skinned mesh per material. The train is 24 meshes.
 - **Culling.** Districts and landmarks leave the frame by frustum and by distance. The simple city takes over where full detail ends, and the haze hides its edge.
 - **Order.** The ground is drawn after everything that stands on it, so hidden ground costs nothing.
 - **Cached.** The far shadow map, the cloud shade and the sky reflections are redrawn only when the light or the player has moved.
 - **Adaptive.** On «Авто», the game lowers the resolution in steps when it drops below 55 frames a second, then moves down one tier. A step that does not help is undone.
-- **No stutter.** Shaders compile in the background behind the loading and title screens.
+- **No stutter.** Shaders compile in the background behind the loading screen.
 - **Settings.** Esc → Параметры → Графика. `?gfx=low`, `medium` or `high` forces a tier for one visit.
 - **Frame meter.** Add `?stats` to the address. Values over budget turn red.
 

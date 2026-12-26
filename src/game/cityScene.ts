@@ -259,7 +259,7 @@ function river({ river: water, scenery, surfaces }: Stage) {
 }
 
 /** Gravel, rails and sleepers of a line with a spare track beside it. */
-export function layTrack(path: readonly { x: number; z: number }[], surfaces: Stage['surfaces']) {
+function layTrack(path: readonly { x: number; z: number }[], surfaces: Stage['surfaces']) {
   const bed: T.BufferGeometry[] = [],
     steel: T.BufferGeometry[] = [],
     sleepers: T.Matrix4[] = [];

@@ -169,15 +169,12 @@ export function createSurfaces(detail: Detail): Surfaces {
     water: make(
       'water',
       `float t=uAir.w,fall=vFlow.y,across=vFlow.x;
-      // Open water has no current. It is laid out in metres in both directions.
-      float open=step(1.5,length(vAlong));vec2 along=vAlong/max(.001,length(vAlong));
-      vec2 p=mix(vec2(across*10.,fall),vSpot*.75,open);if(open>.5)t*=.32;
+      vec2 p=vec2(across*10.,fall);
       vec2 a=vec2(tzNoise(p*vec2(.9,.45)+vec2(0.,-t*1.5)),tzNoise(p*vec2(.9,.45)+vec2(31.,-t*1.35)))-.5;
       vec2 b=vec2(tzNoise(p*vec2(2.9,1.7)+vec2(t*.3,-t*2.6)),tzNoise(p*vec2(2.9,1.7)+vec2(11.,-t*2.4)))-.5;
       float calm=1.-smoothstep(30.,150.,far)*.75;
       vec2 ripple=(a*.22+b*.12)*calm;
-      ripple*=1.-.45*open;
-      slope=vec2(ripple.x*along.y+ripple.y*along.x,ripple.y*along.y-ripple.x*along.x);
+      slope=vec2(ripple.x*vAlong.y+ripple.y*vAlong.x,ripple.y*vAlong.y-ripple.x*vAlong.x);
       float depth=max(.02,(1.-across*across)*1.35+(tzFbm(p*.16)-.5)*.5);
       // Look down through the surface: the bed shifts with the angle and with every ripple.
       vec3 eye=normalize((vec4(vViewPosition,0.)*viewMatrix).xyz);
@@ -194,7 +191,7 @@ export function createSurfaces(detail: Detail): Surfaces {
       color=mix(body,bed,through);
       // White water along the banks and where the current breaks.
       float rush=tzFbm(p*vec2(1.4,.5)+vec2(0.,-t*1.9));
-      float foam=(smoothstep(.93,.995,abs(across)+(rush-.5)*.12)*.8+smoothstep(.66,.8,rush)*.3*smoothstep(.3,.75,tzNoise(p*.07)))*(1.-open);
+      float foam=smoothstep(.93,.995,abs(across)+(rush-.5)*.12)*.8+smoothstep(.66,.8,rush)*.3*smoothstep(.3,.75,tzNoise(p*.07));
       color=mix(color,vec3(.62,.72,.71),foam);
       rough=.05+.5*foam;tzFoam=foam;`,
       { metalness: 0 },

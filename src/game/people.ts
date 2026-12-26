@@ -644,7 +644,7 @@ function buildHuman(
   division?: Division,
   worn: Partial<CharacterAppearanceSpec> = {}
 ): CharacterVisualRig {
-  const normal = { ...(id === 'nurislam' ? student : NPC_APPEARANCES[id]), ...worn };
+  const normal = id === 'nurislam' ? { ...student, ...worn } : NPC_APPEARANCES[id];
   const spec: CharacterAppearanceSpec =
     id === 'officer' && division && division !== 'patrol'
       ? {
@@ -912,10 +912,9 @@ export function buildNpcCharacterMesh(
   appearance: NpcAppearanceId,
   textures: ProceduralTextureSet,
   castShadows: boolean,
-  division?: Division,
-  worn?: Partial<CharacterAppearanceSpec>
+  division?: Division
 ) {
-  const rig = buildHuman(appearance, textures, castShadows, division, worn);
+  const rig = buildHuman(appearance, textures, castShadows, division);
   if (appearance === 'officer' || appearance.startsWith('crew_')) {
     const box = (
       parent: THREE.Object3D,

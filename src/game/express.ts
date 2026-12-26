@@ -340,8 +340,8 @@ function locomotive(shadows: boolean) {
 }
 
 /** Windows and doors sit in the same places on every carriage. The middle stays free. */
-export const COACH_WINDOWS = [-5.75, -3.8, -1.85, 1.85, 3.8, 5.75];
-export const COACH_WINDOW_Y = 2.56;
+const COACH_WINDOWS = [-5.75, -3.8, -1.85, 1.85, 3.8, 5.75];
+const COACH_WINDOW_Y = 2.56;
 function carriageBody() {
   const f = new Forge();
   const band = (y0: number, y1: number, hex: number, rough = 0.3, metal = 0.2, out = 0, x0 = -9.25, x1 = 9.25) =>

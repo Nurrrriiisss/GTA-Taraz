@@ -131,6 +131,7 @@ export class Stage {
     landTexture.needsUpdate = planTexture.needsUpdate = true;
     this.shadows.setTier(this.tier);
     this.probe.forget();
+    this.clouds.forget();
     this.link();
   }
   /** Leave out what slow graphics can do without. */

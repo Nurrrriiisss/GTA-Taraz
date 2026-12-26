@@ -22,23 +22,44 @@ Third-person open world on Three.js and WebGL 2. Style: stylized low-poly models
 
 Hours, colours, light power, exposure and haze are one table in `src/game/render/palette.ts`.
 
+## Effects
+
+| Effect | Where to look | File |
+| --- | --- | --- |
+| Procedural noise | Clouds, fog, stains, wind, water. Baked once on the GPU | `bake.ts` |
+| Normal mapping | Asphalt cracks, pavers, turf, brick, plaster, folds in cloth | `bake.ts`, `surfaces.ts`, `facades.ts`, `masonry.ts` |
+| Roughness | Polished wheel tracks, worn paint, dust on car sills, wet stone | `surfaces.ts`, `atmosphere.ts` |
+| Ambient occlusion | Under eaves, balconies, cars and feet | `post.ts` |
+| Soft directional shadows | Edges widen with the distance to whatever casts them | `shadows.ts` |
+| Subsurface scattering | Leaves and grass against the sun, ears, fingers and cheeks | `atmosphere.ts` |
+| Planar reflection | The Talas, puddles, polished floors in MART and Достық үйі | `mirror.ts` |
+| Water caustics | The bed of the Talas and its stone banks | `surfaces.ts` |
+| Fresnel rim light | People, cars and the train against the sky | `atmosphere.ts` |
+| Volumetric fog | Morning haze, shafts between houses, cones under street lamps, headlight beams | `post.ts` |
+| Emissive bloom | Lamps, windows, neon signs, brake lights, sparks | `post.ts` |
+| ACES filmic tone mapping | The whole picture, in the last pass | `post.ts` |
+
 ## Modules in `src/game/render/`
 
 | File | Job |
 | --- | --- |
+| `stage.ts` | Lights, sky, shadows, reflections and the lens. The game moves things, sets the hour and calls `draw()` |
 | `palette.ts` | The five colours and the look of every hour |
-| `quality.ts` | Low, medium and high tiers, automatic choice, frame budget |
-| `atmosphere.ts` | Rain, puddles, snow, grime and street lamp light on every lit material |
-| `land.ts` | Map of paving, greenery, lamp light and free ground, painted once from the street data |
-| `surfaces.ts` | Asphalt, pavers with kerbs, lawns, yards and the river |
-| `facades.ts` | Panel, brick and plaster blocks, village houses, roofs, balconies |
+| `quality.ts`, `governor.ts` | Low, medium and high tiers, frame budget, and the control that holds 60 frames a second |
+| `atmosphere.ts` | Rain, puddles, snow, lamp light, rim light and scattering on every lit material |
+| `bake.ts`, `surfaces.ts` | Relief maps painted at start, and the ground, streets, river and stone made of them |
+| `land.ts` | Map of paving, greenery, lamp light and roofs, painted once from the street data |
+| `districts.ts`, `farcity.ts` | The city in squares of 256 m, and its simple copy out to the haze |
+| `facades.ts` | Panel, brick and plaster blocks, village houses, rooms behind the windows |
 | `greenery.ts` | Elms, pyramid poplars, grass around the camera |
-| `sky.ts`, `mountains.ts` | Clouds, sun, moon, stars, the snowy Alatau, sky reflections |
+| `shadows.ts`, `mirror.ts` | Sun shadows in three rings, and the mirrored city |
+| `sky.ts`, `mountains.ts` | Clouds and their shade, sun, moon, stars, the snowy Alatau |
+| `fuse.ts` | Merges the joints of people, cars and horses into one mesh |
 | `effects.ts` | Smoke, sparks, fire and the mission beacons |
-| `post.ts` | Contact shade, sun haze and shafts, bloom, film curve, colour grade |
+| `post.ts` | Contact shade, fog, bloom, depth of field, film curve, colour grade |
 | `meter.ts` | Frame meter |
 
-`atmosphere.ts` extends the shader chunks of Three.js, so a new model gets rain, snow and lamp light without any setup. It relies on Three.js 0.187. Check it after an upgrade.
+`atmosphere.ts` extends the shader chunks of Three.js, so a new model gets rain, snow and lamp light without any setup. Rim light, scattering and the other traits are switched on by a define, listed at the top of the file. It relies on Three.js 0.187. Check it after an upgrade.
 
 ## Performance
 
@@ -46,19 +67,26 @@ Target: 60 frames a second, 16.7 ms.
 
 | | Low | Medium | High |
 | --- | --- | --- | --- |
-| Shadow map | off, painted shade | 2048 | 4096 |
-| Contact shade, taps | off | 7 | 12 |
-| Bloom / sun shafts | off / off | on / off | on / on |
-| Multisampling | off | 2× | 4× |
-| Blocks drawn to | 530 m | 560 m | 700 m |
-| Balconies and chimneys to | 110 m | 180 m | 280 m |
+| Shadow map near / far | off, painted shade | 1536 / 1024 | 2048 / 2048, soft |
+| Ambient occlusion, taps | off | 6 | 11 |
+| Fog steps | off, haze only | 7 | 14 |
+| Bloom | off | on | on |
+| Reflections | sky only | river | river, wet streets, floors |
+| Edge smoothing | filter | filter | 4× multisampling |
+| Full detail to | 230 m | 300 m | 400 m |
+| Simple city to | 1 100 m | 1 600 m | 2 400 m |
+| Balconies and chimneys to | 90 m | 150 m | 260 m |
 | Leafy trees to, then plain crowns | 45 m | 90 m | 150 m |
 | Grass tufts | 0 | 5 000 | 14 000 |
+| Pixels shaded, at most | 1.25 M | 1.75 M | 3.7 M |
 
-- **Budget per frame:** 700 draw calls and 1.5 million triangles, shadow pass included.
-- **Batching.** Houses, trees, lamps and details are instanced per 256 m district. A district is one draw call per material. Particles are one draw call.
-- **Culling.** Districts leave the frame by frustum and by distance. The haze is tuned to hide a district just before it is dropped.
-- **Adaptive.** On «Авто», the game first lowers the resolution when frames take longer than 26 ms. If that is not enough it moves down one tier.
+- **Budget per frame:** 700 draw calls and 1.5 million triangles, shadows and reflections included.
+- **Batching.** A district is one draw call per material. People, cars and horses are one skinned mesh per material. The train is 24 meshes.
+- **Culling.** Districts and landmarks leave the frame by frustum and by distance. The simple city takes over where full detail ends, and the haze hides its edge.
+- **Order.** The ground is drawn after everything that stands on it, so hidden ground costs nothing.
+- **Cached.** The far shadow map, the cloud shade and the sky reflections are redrawn only when the light or the player has moved.
+- **Adaptive.** On «Авто», the game lowers the resolution in steps when it drops below 55 frames a second, then moves down one tier. A step that does not help is undone.
+- **No stutter.** Shaders compile in the background behind the loading and title screens.
 - **Settings.** Esc → Параметры → Графика. `?gfx=low`, `medium` or `high` forces a tier for one visit.
 - **Frame meter.** Add `?stats` to the address. Values over budget turn red.
 
@@ -94,14 +122,17 @@ The game runs without any of these files. The GLBs in `Models` are snapshots for
 | officer.glb | 3 450 |
 | citizen_amber, burgundy, navy, sand, slate, teal | 3 112 to 3 256 |
 
+**The express.** Built in `src/game/express.ts`: a locomotive and four sleeping cars of 18.5 m, 24 meshes, under 60 000 triangles. The windows show compartments with seats, curtains and passengers, drawn in the shader.
+
 **Drawn at start**
 
 | Asset | Size | Repeats every |
 | --- | --- | --- |
 | Land map | 2048 × 1402 px | once, 5 520 × 3 780 m |
-| Asphalt, pavers, turf (slope, tone, mask) | 512 × 512 px each | 2.3 m, 3.2 m, 2.9 m |
+| Asphalt, pavers, turf (slope, tone, mask) | 256 to 1024 px, by tier | 2.3 m, 3.2 m, 2.9 m |
+| Brick, plaster (slope, tone, mask) | 256 to 1024 px, by tier | 4.3 m, 4 m |
 | Mountain panorama | 2048 × 208 px | once around the horizon |
-| Cloud noise | 256 × 256 px | — |
+| Noise: two smooth fields, caustics, clouds | 256 to 1024 px, by tier | 32 to 64 cells |
 | Leaf cluster | 256 × 256 px | one card |
 | Elm crown / poplar crown | 176 / 140 triangles near | pivot at the trunk base |
 | Balcony | 84 triangles | pivot at the wall, on the slab |

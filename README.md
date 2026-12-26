@@ -24,7 +24,7 @@ npm run release   # one-file game in dist/Taraz-Explorer.html
 
 ![Before on the left, after on the right](screenshots/graphics.jpg)
 
-The game picks a quality tier for your GPU and lowers it if frames get slow. Change it under **Esc → Параметры → Графика**. Colours, modules, performance budgets and the asset manifest are in [ART.md](ART.md).
+The game picks a quality tier for your GPU. If frames get slow it first draws fewer pixels, then lowers the tier. Change it under **Esc → Параметры → Графика**. Effects, colours, modules, performance budgets and the asset manifest are in [ART.md](ART.md).
 
 ## Drive Route 08
 
@@ -53,24 +53,26 @@ The game builds all models in memory from the TypeScript sources, so the portabl
 
 ## The train to Taraz
 
-Choose **Start story**. Nurislam and Dimash leave QAIRU, ride south and step off coach 02 at Taraz Railway Station. The 64-second opening plays Steppe Riders, one of the game's own tracks. Press **V** to mute or unmute.
+![Twelve stills from the arrival film](screenshots/film.jpg)
 
-| Time | Action |
+Choose **Start story**. Nurislam and Dimash leave QAIRU, ride south and step off coach 02 at Taraz Railway Station. The game engine plays the 64-second opening live, with the same train, people and light as the game. In the public build it runs to Steppe Riders, one of the game's own tracks. Press **V** to mute or unmute.
+
+| Time | Shot |
 | --- | --- |
-| 0–3 s | Astana skyline and Nur Alem |
-| 3–6.72 s | The two students head out of the QAIRU courtyard |
-| 6.72–7.94 s | A passing pillar reveals the students in the passenger window |
-| 7.94–13.32 s | Sunset train and route reveal |
-| 13.32–18.72 s | Damir texts the students in coach 02 |
-| 18.72–24.11 s | Moonlight, wind turbines and a shooting star |
-| 24.11–29.50 s | Driver’s view down the tracks and through the tunnel |
-| 29.50–34.90 s | Sunrise, bridge crossing and title on the first refrain |
-| 34.90–40.28 s | A herd of horses gallops beside the train |
-| 40.28–45.68 s | Dimash photographs the view |
-| 45.68–51.07 s | Aerial shot of the train winding through farmland |
-| 51.07–56.47 s | Taraz skyline and city sign |
-| 56.47–59.17 s | The 3D train pulls into Taraz |
-| 59.17–64 s | The coach door opens, the students step down and the camera moves behind Nurislam |
+| 0–2.55 s | Astana at dusk: Bayterek and Nur Alem mirrored in the Esil |
+| 2.55–5.24 s | The two students leave QAIRU |
+| 5.24–7.94 s | The platform of Nurly Zhol. The door of coach 02 opens |
+| 7.94–13.32 s | The express races past the camera into the sunset, and the route appears |
+| 13.32–18.72 s | Tea on the folding table while Damir texts |
+| 18.72–24.11 s | Night in the compartment, wind turbines outside |
+| 24.11–29.50 s | Along the locomotive through a tunnel, one pair of lamps per beat |
+| 29.50–34.90 s | Sunrise over a stone viaduct, and the title |
+| 34.90–40.28 s | A herd of horses races the train |
+| 40.28–45.68 s | Dimash photographs a lake. The viewfinder shows the live view |
+| 45.68–51.07 s | From the air: the train crosses the Talas into the city |
+| 51.07–56.47 s | The town sign, Karakhan, the Hibatulla mosque and Baidibek batyr |
+| 56.47–59.17 s | The train pulls into Taraz |
+| 59.17–64 s | The door opens, the students step down and the camera moves behind Nurislam |
 
 **Skip Intro**, **Esc**, **Space** and **Enter** take you to the same spot on Platform 1. Walk forward under the EXIT sign to reach the square. The sedan is still at the curb. Press **F** near it to get in. Open **M → Rail → Taraz Railway Station** for directions back. **G** invites a friend, **WASD** moves, **Shift** sprints or engages nitro, **Space** jumps or applies the handbrake, **C** changes the camera, **N** opens missions, and **Esc** or **P** pauses.
 
@@ -194,11 +196,12 @@ npm run showroom
 
 The offline build creates `dist/Taraz-Explorer.html` and copies the optional audio folder next to it. Run the showroom build last to add `dist/Taraz-Model-Studio.html` to that folder.
 
-The opening is integrated into the main engine. The Canvas animation and captions use the same clock as the train, platform and characters.
+The opening is part of the engine. Every picture is a function of the seconds since the first note, so the film stays on the beat at any frame rate.
 
-- `src/game/introTiming.ts` defines the shared cues in seconds.
-- `src/components/IntroOverlay.tsx`, `railJourney.ts`, `intro.css` and `astana.webp` handle the illustrated scenes and titles.
-- `src/components/southbound.ts` directs the extra shots. `nightTrain.ts` and `railLandscapes.ts` draw the scenery and `reelArt.ts` supplies shared drawing functions.
+- `src/game/introTiming.ts` defines the shared cues in seconds. The tests check that every cut falls on a beat.
+- `src/game/film/film.ts` directs the shots: sets, hour, sun, lens and camera. `astana.ts`, `cabin.ts`, `places.ts` and `herd.ts` build the sets, and `lot.ts` holds the shared steppe. The sets are built behind the title screen and removed after the last shot.
+- `src/components/IntroOverlay.tsx` and `intro.css` show the captions, the title and the skip button.
+- `src/game/express.ts` builds the locomotive and the sleeping cars. `forge.ts` is the workbench for detailed models that cost one draw call.
 - `src/game/station.ts` builds the station around an open concourse. `stationPoint` in `tarazMapData.ts` maps door-relative positions into the city.
 - `src/game/train.ts` places each coach on the railway and controls the sliding door.
 - `src/game/vehiclePhysics.ts` shares the same arrival pose for completion and skip.

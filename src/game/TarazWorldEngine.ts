@@ -623,6 +623,7 @@ export class TarazWorldEngine {
       this.drawScene();
       this.lastTimeMs = performance.now();
       this.scheduleNextFrame();
+      if (initialPhase === 'title') this.audio.prepare();
     });
   }
 

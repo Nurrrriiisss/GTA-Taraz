@@ -3,7 +3,7 @@
 
 ![Weapons, crew wars, shops, bikes, parachute and weather](screenshots/features.jpg)
 
-[Русская версия](README-RU.md) · [How the map matches the real city](MAP.md) · [Graphics and art direction](ART.md)
+[Русская версия](README-RU.md) · [How the map matches the real city](MAP.md) · [Graphics and art direction](ART.md) · [How people move](MOTION.md)
 
 ## Play
 
@@ -26,6 +26,21 @@ npm run release   # one-file game in dist/Taraz-Explorer.html
 
 The game picks a quality tier for your GPU. If frames get slow it first draws fewer pixels, then lowers the tier. Change it under **Esc → Параметры → Графика**. Effects, colours, modules, performance budgets and the asset manifest are in [ART.md](ART.md).
 
+## Move
+
+![Sprint, leap, kick, getting in, car hit, arrest, conversation, reversing](screenshots/motion.jpg)
+
+| Keys | On foot |
+| --- | --- |
+| **W A S D** | Jog, turn, step back. While aiming, **A** and **D** step sideways |
+| **Alt** | Walk. On a touch screen push the stick lightly |
+| **Shift** | Sprint |
+| **Space** | Jump. With **B** held it is a dodge: back, or to the side of **A** or **D** |
+| **F** | Get into the nearest vehicle, and out again |
+| **Z** | Sit on a bench or on the ground |
+
+Nurislam has weight. He needs a moment to reach full speed and a few steps to stop from a sprint, and a high landing takes the breath out of him. He walks to the driver’s door, opens it and sits down. Any movement key calls that off. Above 20 km/h **F** throws him out of the car, and he rolls until he can get up. Friends ride along in their own seats, and the driver of a stolen car leaves by the other door. How it works and how to add movements is in [MOTION.md](MOTION.md).
+
 ## Drive Route 08
 
 Leave Platform 1 through the station hall. Look left across the square for the teal and gold bus with **08 ТАРАЗ • ВОКЗАЛ** on its destination board. Walk up to either door and press **F**. Steer with **A/D**, accelerate with **W**, brake or reverse with **S**, and use **F** again to step out. **C** selects the wide camera. The route number is fictional. A second bus drives in regular traffic. Both appear as teal and gold icons on the radar.
@@ -47,7 +62,7 @@ The unit names and response rules are fictional. Adjust thresholds, caps, speeds
 
 ## Model Studio
 
-Open **Taraz-Model-Studio.html** directly. Select **Vehicles** or **People**, then use the list or the arrow keys. Drag to orbit, scroll or pinch to zoom, or turn on **Rotate**. The home icon restores the camera. **Export GLB** downloads the current asset with its textures. The same 23 ready-to-import models are in **Models**.
+Open **Taraz-Model-Studio.html** directly. Select **Vehicles** or **People**, then use the list or the arrow keys. Drag to orbit, scroll or pinch to zoom, or turn on **Rotate**. The home icon restores the camera. **Export GLB** downloads the current asset with its textures. The same 25 ready-to-import models are in **Models**. People come with their skeleton and four loops: idle, walk, jog and sprint.
 
 The game builds all models in memory from the TypeScript sources, so the portable game still runs without extra files. To change the game models, edit the sources listed in [Models/README.md](Models/README.md).
 
@@ -105,7 +120,7 @@ Press **M → Landmarks**. Every site stands on its real map position (1 game un
 
 ## On-foot combat
 
-Click, press **Q** or tap **Punch** to strike. **F** also punches when no vehicle is available. Tap three times to chain light strikes into a finisher. **H** or the heavy button performs the selected style’s heavy attack. Punch while sprinting forward for a shove. Hold **B** for a moving guard against frontal hits. Hold **right mouse** or **L** to face a nearby hostile. Release, turn or sprint to drop focus. Drag the left mouse button to orbit as usual.
+Click, press **Q** or tap **Punch** to strike. **F** also punches when no vehicle is available. Tap three times to chain light strikes into a finisher. **H** or the heavy button performs the selected style’s heavy attack. Punch while sprinting forward for a shove. Hold **B** for a moving guard against frontal hits. **B** and **Space** together step out of the way: back, or to the side with **A** or **D**. A punch pressed during the dodge follows at once. Hold **right mouse** or **L** to face a nearby hostile. Release, turn or sprint to drop focus. Drag the left mouse button to orbit as usual.
 
 Press **Y** or click the style name on foot between attacks. Your camera remains free.
 
@@ -176,7 +191,7 @@ Eighteen cars circulate around the player on the real street graph. They keep ri
 
 ## Phones and tablets
 
-A touch screen shows a steering stick, **F** (enter or leave), sprint or nitro, jump or handbrake, punch or fire, and a weapon switch. Drag the view to look around.
+A touch screen shows a steering stick (a light push walks), **F** (enter or leave), sprint or nitro, jump or handbrake, punch or fire, and a weapon switch. Drag the view to look around.
 
 ## Source and integration
 

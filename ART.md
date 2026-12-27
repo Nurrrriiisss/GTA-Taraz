@@ -16,7 +16,7 @@ Third-person open world on Three.js and WebGL 2. Style: stylized low-poly models
 
 - **Highlights** lean to gold and may burn past white. Only light above paper white blooms.
 - **Shadows** lean to indigo and never reach black.
-- **Camera.** Third person, 55° on foot and 56 to 70° in a car. A cool rim light from behind and contact shade under the feet separate people and cars from the ground.
+- **Camera.** Third person, 55° on foot, 58° at a sprint and 56 to 70° in a car. It falls back a little with speed and swings round after a turn. A cool rim light from behind and contact shade under the feet separate people and cars from the ground.
 - **Roads stay darker than pavements** in every weather. Snow covers yards and roofs and leaves the carriageway readable.
 - **Key light.** Sun or moon, never both. They change over at 5:24 and 19:18 while the light is out. The sun's path is staged so it reaches the station front, so it is not astronomically correct. The mountains do stand in the south, as in the real city.
 
@@ -54,7 +54,7 @@ Hours, colours, light power, exposure and haze are one table in `src/game/render
 | `greenery.ts` | Elms, pyramid poplars, grass around the camera |
 | `shadows.ts`, `mirror.ts` | Sun shadows in three rings, and the mirrored city |
 | `sky.ts`, `mountains.ts` | Clouds and their shade, sun, moon, stars, the snowy Alatau |
-| `fuse.ts` | Merges the joints of people and cars into one mesh |
+| `fuse.ts` | Merges the parts of a car into one mesh |
 | `effects.ts` | Smoke, sparks, fire and the mission beacons |
 | `post.ts` | Contact shade, fog, bloom, depth of field, film curve, colour grade |
 | `meter.ts` | Frame meter |
@@ -78,10 +78,11 @@ Target: 60 frames a second, 16.7 ms.
 | Balconies and chimneys to | 90 m | 150 m | 260 m |
 | Leafy trees to, then plain crowns | 45 m | 90 m | 150 m |
 | Grass tufts | 0 | 5 000 | 14 000 |
+| Full figures among the passers-by, up to | 6 within 11 m | 10 within 17 m | 14 within 24 m |
 | Pixels shaded, at most | 1.25 M | 1.75 M | 3.7 M |
 
 - **Budget per frame:** 700 draw calls and 1.5 million triangles, shadows and reflections included.
-- **Batching.** A district is one draw call per material. People and cars are one skinned mesh per material. The train is 24 meshes.
+- **Batching.** A district is one draw call per material. People and cars are one skinned mesh per material. Everybody further away is two draw calls together: their poses come from a texture that is filmed at start. The train is 24 meshes.
 - **Culling.** Districts and landmarks leave the frame by frustum and by distance. The simple city takes over where full detail ends, and the haze hides its edge.
 - **Order.** The ground is drawn after everything that stands on it, so hidden ground costs nothing.
 - **Cached.** The far shadow map, the cloud shade and the sky reflections are redrawn only when the light or the player has moved.
@@ -94,33 +95,34 @@ Target: 60 frames a second, 16.7 ms.
 
 The game runs without any of these files. The GLBs in `Models` are snapshots for Blender or for an artist who wants to replace a code-drawn model. Units are metres, Y is up, the front faces +Z.
 
-**Vehicles.** Pivot on the ground at the centre of the wheelbase. Budget 3 000 triangles and 12 materials. Named parts: `Suspended body`, `Wheel …`. Animated in code: suspension, steering, wheel spin, brake lights, sirens.
+**Vehicles.** Pivot on the ground at the centre of the wheelbase. Budget 3 000 triangles and 12 materials. Named parts: `Suspended body`, `Wheel …`, doors. Animated in code: suspension, steering, wheel spin, doors, brake lights, sirens. Seats, dashboard and steering wheel are built when somebody opens a door.
 
 | File in `Models/Vehicles` | Triangles | Width × height × length |
 | --- | --- | --- |
-| silk_sedan.glb | 2 480 | 2.40 × 1.45 × 4.62 |
-| hatch_sport.glb | 2 528 | 2.36 × 1.48 × 4.27 |
-| tolebi_gt.glb | 2 632 | 2.45 × 1.32 × 4.70 |
-| silk_racer.glb | 2 608 | 2.54 × 1.19 × 4.80 |
-| taraz_taxi.glb | 2 760 | 2.36 × 1.65 × 4.47 |
-| patrol_cruiser.glb | 2 532 | 2.43 × 1.69 × 4.72 |
-| steppe_suv.glb | 2 792 | 2.61 × 1.92 × 4.99 |
-| steppe_pickup.glb | 2 652 | 2.61 × 1.85 × 5.07 |
-| marshrutka_van.glb | 2 518 | 2.56 × 2.12 × 4.97 |
-| bazaar_delivery.glb | 2 472 | 2.65 × 2.25 × 5.22 |
-| taraz_ambulance.glb | 2 536 | 2.61 × 2.39 × 5.22 |
-| city_bus.glb | 2 900 | 2.91 × 3.24 × 9.92 |
+| silk_sedan.glb | 2 608 | 2.40 × 1.45 × 4.62 |
+| hatch_sport.glb | 2 640 | 2.36 × 1.48 × 4.27 |
+| tolebi_gt.glb | 2 744 | 2.45 × 1.32 × 4.70 |
+| silk_racer.glb | 2 732 | 2.54 × 1.19 × 4.80 |
+| taraz_taxi.glb | 2 836 | 2.36 × 1.65 × 4.47 |
+| patrol_cruiser.glb | 2 668 | 2.43 × 1.69 × 4.72 |
+| steppe_suv.glb | 2 908 | 2.61 × 1.92 × 4.99 |
+| steppe_pickup.glb | 2 796 | 2.61 × 1.85 × 5.07 |
+| marshrutka_van.glb | 2 574 | 2.56 × 2.12 × 4.97 |
+| bazaar_delivery.glb | 2 552 | 2.65 × 2.25 × 5.22 |
+| taraz_ambulance.glb | 2 608 | 2.61 × 2.39 × 5.22 |
+| city_bus.glb | 2 876 | 2.91 × 3.24 × 9.92 |
+| steppe_bike.glb, city_bmx.glb | 1 192, 1 040 | two wheels |
 
-**People.** Pivot on the ground between the feet, 1.82 to 1.84 m tall. Budget 3 800 triangles and 3 materials. Rigid parts on local pivots, no skin weights. Animated in code: idle, walk, run, sit, swim, ride, aim, four fighting styles, falls.
+**People.** Pivot on the ground between the feet, 1.82 to 1.84 m tall. Budget 4 000 triangles and 3 materials. One mesh on 23 joints with smooth weights. The files bring four loops along: idle, walk, jog and sprint. All movement in the game is described in [MOTION.md](MOTION.md).
 
 | File in `Models/People` | Triangles |
 | --- | --- |
-| nurislam.glb | 3 580 |
-| dimash.glb | 3 537 |
-| damir.glb | 3 524 |
-| bekzat.glb | 3 636 |
-| officer.glb | 3 450 |
-| citizen_amber, burgundy, navy, sand, slate, teal | 3 112 to 3 256 |
+| nurislam.glb | 3 924 |
+| dimash.glb | 3 912 |
+| damir.glb | 3 868 |
+| bekzat.glb | 3 960 |
+| officer.glb | 3 762 |
+| citizen_amber, burgundy, navy, sand, slate, teal | 3 456 to 3 604 |
 
 **The express.** Built in `src/game/express.ts`: a locomotive and four sleeping cars of 18.5 m, 24 meshes, under 60 000 triangles. The windows show compartments with seats, curtains and passengers, drawn in the shader.
 
@@ -142,7 +144,7 @@ The game runs without any of these files. The GLBs in `Models` are snapshots for
 Optional. Use them only to replace a code-drawn asset, and keep the budgets above.
 
 - **Vehicle, 3D:** “Low-poly 1980s Central Asian four-door sedan, crisp bevelled panels, flat colour materials, separate wheels and body, under 3,000 triangles, no logos, neutral pose, front facing +Z, pivot on the ground.”
-- **Resident, 3D:** “Stylized low-poly young Kazakh man, 1.82 m, bomber jacket and cap, flat colour materials, rigid separate head, torso, arms and legs, T-pose, under 3,800 triangles.”
+- **Resident, 3D:** “Stylized low-poly young Kazakh man, 1.82 m, bomber jacket and cap, flat colour materials, one skinned mesh, arms hanging down, under 4,000 triangles.”
 - **Landmark, 3D:** “Stylized low-poly 11th century brick mausoleum with a pointed arch portal and carved terracotta tiles, warm limestone and turquoise accents, under 12,000 triangles, pivot at ground centre.”
 - **Paving, image:** “Seamless top-down texture of worn concrete pavers in running bond, 20 by 40 cm, warm limestone and grey, moss in some joints, even light, no shadows, 1024 × 1024.”
 - **Billboard, image:** “Vintage travel poster of Taraz, snowy Alatau mountains, turquoise dome, golden evening light, flat shapes, palette F2B04A C4532D 1FA6A8 1B2140 E9DCC3, no text, 2:1.”

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AABB, InputState, VehicleArchetypeId, VehicleState } from '../types';
-import { addWantedHeat, createInitialSimState, createVehicle, stepSimulation, stepVehicleKinematics, type WorldSimState } from '../vehiclePhysics';
+import { addWantedHeat, advance, createInitialSimState, createVehicle, stepSimulation, stepVehicleKinematics, type WorldSimState } from '../vehiclePhysics';
 import { TARAZ_PAYNSPRAYS } from '../tarazMapData';
 import { anatomyOf, PANE, PART } from './anatomy';
 import { frameOf, indexOf } from './cage';
@@ -301,4 +301,57 @@ test('A pursuit goes on with battered cars, and dead patrol cars are replaced', 
   assert.ok(hurt > 0, 'nobody was scratched');
   assert.ok(sim.vehicles.length < 14, `${sim.vehicles.length} cars are left`);
   void after;
+});
+
+test('A parked car sleeps, and wakes up when it is hit, thrown or entered', () => {
+  const { sim, car } = world([wall(60)]);
+  car.nitro = 100;
+  car.vz = 3;
+  run(sim, 8);
+  assert.equal(car.rest, true);
+  const at = [car.x, car.z];
+  run(sim, 5);
+  assert.deepEqual([car.x, car.z], at);
+  const other = createVehicle('ram', 'steppe_suv', car.x, car.z - 9, 0, 'none');
+  other.vz = 16;
+  sim.vehicles.push(other);
+  run(sim, 1);
+  assert.ok(car.z > at[1] + 0.5 && car.damage, 'it was pushed');
+  run(sim, 10);
+  assert.equal(car.rest, true);
+  car.vy = 6;
+  run(sim, 0.2);
+  assert.ok(car.y > 0.3 && !car.rest, 'it flies');
+  run(sim, 8);
+  Object.assign(sim.player, { inVehicleId: car.id });
+  car.occupiedByPlayer = true;
+  const z = car.z;
+  run(sim, 1, { forward: true });
+  assert.ok(Math.abs(car.z - z) + Math.abs(car.x) > 1, 'it drives off');
+});
+
+test('Twenty frames a second give the same drive as sixty, and a key counts once', () => {
+  const drive = (fps: number) => {
+    const { sim, car } = world([wall(140)]);
+    car.occupiedByPlayer = true;
+    sim.player.inVehicleId = car.id;
+    let blows = 0;
+    for (let i = 0; i < fps * 6; i++) {
+      advance(sim, keys({ forward: true }), 1 / fps);
+      blows += sim.events.filter((e) => e.type === 'crash' && (e.grade ?? 0) > 1).length;
+    }
+    return { front: car.damage?.outline.front ?? 0, blows };
+  };
+  const fast = drive(60),
+    slow = drive(20);
+  assert.ok(fast.blows >= 1 && slow.blows >= 1);
+  assert.ok(Math.abs(fast.front - slow.front) < 0.08, `${fast.front} ${slow.front}`);
+  const { sim } = world();
+  let jumps = 0;
+  for (let i = 0; i < 40; i++) {
+    const was = sim.player.isGrounded;
+    advance(sim, keys({ jumpJustPressed: i === 0 }), 0.05);
+    if (was && !sim.player.isGrounded) jumps++;
+  }
+  assert.equal(jumps, 1);
 });

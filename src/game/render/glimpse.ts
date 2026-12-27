@@ -1,51 +1,70 @@
-import type * as T from 'three';
+import * as T from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-// Asks the graphics card whether any pixel of something came into the picture. The answer arrives a
-// frame or two later and nobody waits for it. Used where a whole pass can be saved when it is no.
+// Asks the graphics card whether any pixel of something is in the picture. A copy of it without
+// colour is drawn after everything else, once in some frames, and the answer is read when it is
+// there. Nobody ever waits for it. Used where a whole pass can be saved when the answer is no.
 
-/** Frames without a sight of it after which it counts as hidden. */
-const PATIENCE = 12;
+/** Frames between two questions, and without a sight of it after which it counts as hidden. */
+const EVERY = 5,
+  PATIENCE = 16;
 export class Glimpse {
-  private spare: WebGLQuery[] = [];
-  private asked: WebGLQuery[] = [];
-  private open: WebGLQuery | null = null;
+  readonly mesh: T.Mesh;
+  private query: WebGLQuery | null = null;
+  private waiting = false;
   private since = 0;
+  private frame = 0;
   private gl: WebGL2RenderingContext;
-  constructor(renderer: T.WebGLRenderer) {
-    this.gl = renderer.getContext() as WebGL2RenderingContext;
+  /** `reach` is the distance in metres up to which it matters. `camera` tells whose picture counts. */
+  constructor(renderer: T.WebGLRenderer, parts: T.Mesh[], reach: number, camera: () => T.Camera | null) {
+    const gl = (this.gl = renderer.getContext() as WebGL2RenderingContext),
+      bare = parts.map((m) => {
+        const g = new T.BufferGeometry();
+        g.setAttribute('position', m.geometry.attributes.position);
+        g.setIndex(m.geometry.index);
+        return g;
+      });
+    this.mesh = new T.Mesh(
+      mergeGeometries(bare)!,
+      new T.ShaderMaterial({
+        uniforms: { reach: { value: reach } },
+        vertexShader: 'varying vec3 w;void main(){w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}',
+        fragmentShader: 'varying vec3 w;uniform float reach;void main(){if(distance(w,cameraPosition)>reach)discard;gl_FragColor=vec4(0.);}',
+        colorWrite: false,
+        depthWrite: false,
+        // It lies exactly in the surface that it stands for.
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -4,
+      })
+    );
+    this.mesh.name = 'Glimpse';
+    this.mesh.frustumCulled = this.mesh.visible = false;
+    this.mesh.renderOrder = 98;
+    let open = false;
+    this.mesh.onBeforeRender = (_r, _s, c) => {
+      if (this.waiting || c !== camera()) return;
+      this.query ??= gl.createQuery();
+      if (!this.query) return;
+      gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, this.query);
+      open = true;
+    };
+    this.mesh.onAfterRender = () => {
+      if (!open) return;
+      gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
+      open = false;
+      this.waiting = true;
+    };
   }
-  /** Watch these meshes in the pictures of this camera. They have to be drawn after what may hide them. */
-  watch(meshes: T.Mesh[], camera: () => T.Camera | null) {
-    for (const m of meshes) {
-      m.onBeforeRender = (_r, _s, c) => {
-        if (c === camera()) this.begin();
-      };
-      m.onAfterRender = () => this.end();
+  /** Once in a frame, before anything is drawn. `asked` is false when the answer does not matter. */
+  step(asked: boolean) {
+    const { gl, query } = this;
+    if (this.waiting && query && gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
+      if (gl.getQueryParameter(query, gl.QUERY_RESULT)) this.since = 0;
+      this.waiting = false;
     }
-  }
-  private begin() {
-    if (this.open || this.asked.length > 24) return;
-    const q = this.spare.pop() ?? this.gl.createQuery();
-    if (!q) return;
-    this.gl.beginQuery(this.gl.ANY_SAMPLES_PASSED_CONSERVATIVE, q);
-    this.open = q;
-  }
-  private end() {
-    if (!this.open) return;
-    this.gl.endQuery(this.gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
-    this.asked.push(this.open);
-    this.open = null;
-  }
-  /** Once in a frame: take in the answers that are there. */
-  poll() {
-    const { gl } = this;
     this.since++;
-    this.asked = this.asked.filter((q) => {
-      if (!gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) return true;
-      if (gl.getQueryParameter(q, gl.QUERY_RESULT)) this.since = 0;
-      this.spare.push(q);
-      return false;
-    });
+    this.mesh.visible = asked && !this.waiting && ++this.frame % EVERY === 0;
   }
   /** Nothing of it has been seen for a while. */
   get hidden() {
@@ -56,8 +75,8 @@ export class Glimpse {
     this.since = 0;
   }
   dispose() {
-    for (const q of [...this.spare, ...this.asked]) this.gl.deleteQuery(q);
-    this.spare = [];
-    this.asked = [];
+    if (this.query) this.gl.deleteQuery(this.query);
+    this.mesh.geometry.dispose();
+    (this.mesh.material as T.Material).dispose();
   }
 }

@@ -25,7 +25,7 @@ import { MAX_HEAT, vehicleSpec } from './response';
 import { INTRO_LENGTH, ARRIVAL_START } from './introTiming';
 import { inWater } from './talas';
 import { wheelRadius } from './fleet';
-import { separateExpress, trainDistance } from './transit';
+import { railPoint, separateExpress, trainDistance } from './transit';
 import {
   patrolInput,
   pursuitState,
@@ -1184,6 +1184,24 @@ function stepAiInputs(
 
 /** The stone bank of the Talas, as high as a bumper. */
 const BANK = { height: 0.75 };
+/** Middle of the express at this moment, and a count that lets the drivers take turns. */
+const train = { x: Infinity, z: 0, yaw: 0 };
+let steps = 0;
+/** Nobody drives it, nobody is at its door, and the train is somewhere else. */
+const parked = (sim: WorldSimState, v: VehicleState) =>
+  !v.occupiedByPlayer &&
+  v.burn === undefined &&
+  v.flashTimer <= 0 &&
+  (v.aiRole === 'none' || v.hp <= 0) &&
+  v.hydraulicBounce <= 0 &&
+  !heldByPlayer(sim, v) &&
+  (Math.abs(v.x - train.x) > 75 || Math.abs(v.z - train.z) > 75);
+const still = (v: VehicleState) =>
+  Math.abs(v.vx) + Math.abs(v.vz) < 0.02 &&
+  !v.vy &&
+  !v.y &&
+  Math.abs(v.angularVel) + Math.abs(v.steerAngle) + Math.abs(v.rollAngle) + Math.abs(v.pitchAngle) < 0.004 &&
+  (v.nitro ?? 100) >= 100;
 /** What the player notices of a collision with something that stands still: health, a jolt, a sound. */
 function bump(sim: WorldSimState, v: VehicleState, hitSpeed: number) {
   if (!v.occupiedByPlayer || hitSpeed <= 4.5) return;
@@ -1228,6 +1246,20 @@ function strand(sim: WorldSimState, v: VehicleState, dt: number) {
     v.patrol.stalled = (v.patrol.stalled ?? 0) + dt;
     if (v.patrol.stalled > 4) v.patrol.parked = true;
   }
+}
+
+/** A frame longer than this is divided, so that a slow computer gets the same physics as a fast one. */
+const LONGEST = 1 / 30;
+/** One frame of the game: one step, or two when it took long. Keys that were just pressed count once. */
+export function advance(sim: WorldSimState, input: InputState, dt: number): void {
+  const n = dt > LONGEST * 1.02 ? 2 : 1;
+  stepSimulation(sim, input, dt / n);
+  if (n === 1) return;
+  const events = sim.events.slice(),
+    held = { ...input, weaponSlot: undefined, weaponStep: undefined, beat: undefined } as InputState & Record<string, unknown>;
+  for (const k of Object.keys(held)) if (k.endsWith('JustPressed')) held[k] = false;
+  stepSimulation(sim, held, dt / n);
+  sim.events.unshift(...events);
 }
 
 export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: number): void {
@@ -1336,7 +1368,17 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
     trainSpeed = dt > 0 ? (trainAt - trainDistance(sim.elapsedTime - dt)) / dt : 0,
     obstacles = obstacleIndex(sim.aabbs);
   // Step all vehicles
-  for (const v of sim.vehicles) {
+  const { player } = sim;
+  train.x = Infinity;
+  if (dt > 0) Object.assign(train, railPoint(trainAt));
+  steps++;
+  for (let n = 0; n < sim.vehicles.length; n++) {
+    const v = sim.vehicles[n];
+    // A parked car sleeps until something touches it, gets in or drives a train over it.
+    if (v.rest) {
+      if (!v.vx && !v.vz && !v.vy && !v.y && !v.angularVel && parked(sim, v)) continue;
+      v.rest = false;
+    }
     if (v.occupiedByPlayer) {
       const throttle = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
       const steer = (input.right ? 1 : 0) - (input.left ? 1 : 0);
@@ -1347,27 +1389,40 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
       stepVehicleKinematics(v, 0, 0, Math.hypot(v.vx, v.vz) < 2, dt, false);
       strand(sim, v, dt);
     } else if (v.aiRole !== 'none' && v.hp > 0) {
-      const ai =
-        v.aiRole === 'police'
-          ? patrolInput(v, sim, dt)
-          : v.ambient && v.aiRole === 'traffic'
-            ? ambientInputs(sim, v, dt)
-            : stepAiInputs(v, sim, dt);
+      // Drivers far away look around less often, each in a frame of its own. In between they hold the wheel still.
+      const far = Math.max(Math.abs(v.x - player.x), Math.abs(v.z - player.z)),
+        pace = v.aiRole !== 'traffic' || far < 90 ? 1 : far < 200 ? 4 : 8,
+        wait = (v.lag ?? 0) + dt;
+      if (!v.drive || (steps + n) % pace === 0) {
+        v.drive =
+          v.aiRole === 'police'
+            ? patrolInput(v, sim, wait)
+            : v.ambient && v.aiRole === 'traffic'
+              ? ambientInputs(sim, v, wait)
+              : stepAiInputs(v, sim, wait);
+        v.lag = 0;
+      } else v.lag = wait;
+      const ai = v.drive;
       stepVehicleKinematics(v, ai.throttle, ai.steer, ai.handbrake, dt, false);
     } else {
       // Parked vehicle rolls to a stop
       stepVehicleKinematics(v, 0, 0, false, dt, false);
+      if (parked(sim, v) && still(v)) {
+        v.vx = v.vz = v.angularVel = v.steerAngle = v.rollAngle = v.pitchAngle = 0;
+        v.rest = true;
+      }
     }
 
     // Stunt Ramps & Vertical Jump Gravity
     let onRamp = false;
     for (const ramp of TARAZ_STUNT_RAMPS) {
+      const dx = v.x - ramp.x;
+      const dz = v.z - ramp.z;
+      if (dx > ramp.length || dx < -ramp.length || dz > ramp.length || dz < -ramp.length) continue;
       const rfx = Math.sin(ramp.yaw);
       const rfz = Math.cos(ramp.yaw);
       const rrx = Math.cos(ramp.yaw);
       const rrz = -Math.sin(ramp.yaw);
-      const dx = v.x - ramp.x;
-      const dz = v.z - ramp.z;
       const localFwd = dx * rfx + dz * rfz;
       const localRight = dx * rrx + dz * rrz;
       if (Math.abs(localFwd) <= ramp.length * 0.5 && Math.abs(localRight) <= ramp.width * 0.5) {

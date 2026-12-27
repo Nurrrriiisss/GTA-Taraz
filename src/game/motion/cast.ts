@@ -32,6 +32,7 @@ const LOUD: Partial<Record<string, number>> = {
   pedestrian_hit: 16,
 };
 const HIDE = 130;
+const lookOf = (n: Pick<NpcState, 'appearance' | 'officer'>) => (n.officer ? 'officer:' + n.officer.division : n.appearance);
 
 /** Set the face and its light. */
 export function face(rig: CharacterVisualRig, textures: ProceduralTextureSet, excited: boolean, brightness: number) {
@@ -63,6 +64,23 @@ export class Cast {
     private step: (id: number) => number | undefined = () => undefined
   ) {}
 
+  /**
+   * Figures are sewn before anybody needs them. One takes several milliseconds, too long for the
+   * frame in which somebody walks round the corner. `looks` tells how many of each.
+   */
+  *rehearse(looks: [n: Pick<NpcState, 'appearance' | 'officer'>, count: number][]): Generator<void, void> {
+    for (const [n, count] of looks) {
+      const name = lookOf(n);
+      for (let have = this.spare.filter((r) => r.root.name === name).length; have < count; have++) {
+        const rig = this.build(n as NpcState);
+        rig.root.name = name;
+        rig.root.visible = false;
+        this.stage.add(rig.root);
+        this.spare.push(rig);
+        yield;
+      }
+    }
+  }
   rigOf(id: string) {
     return this.on.get(id)?.rig;
   }
@@ -129,7 +147,7 @@ export class Cast {
   private seats = new Map<string, Row | null>();
 
   private enter(n: NpcState): Player {
-    const look = n.officer ? 'officer:' + n.officer.division : n.appearance,
+    const look = lookOf(n),
       i = this.spare.findIndex((r) => r.root.name === look);
     const rig = i < 0 ? this.build(n) : this.spare.splice(i, 1)[0];
     rig.root.name = look;

@@ -42,6 +42,8 @@ export function railDistance(x: number, z: number) {
 }
 // Keep nearby vehicles and the player clear of the passing consist. The carriages
 // follow the line individually, so use their local tangents at bends.
+/** The middle of the train is asked for by every wheel of every car, and is the same for all of them. */
+const lately = { metres: NaN, at: { x: 0, z: 0, yaw: 0 } };
 /** Where a wagon has pushed something aside. (nx, nz) points away from the train. */
 export interface TrainTouch {
   /** Middle of the wagon and the way it stands. */
@@ -59,7 +61,11 @@ export function separateExpress(
   metres: number
 ): TrainTouch | null {
   if (body.y > 4.8) return null;
-  const mid = railPoint(metres);
+  if (metres !== lately.metres) {
+    lately.metres = metres;
+    lately.at = railPoint(metres);
+  }
+  const mid = lately.at;
   let touch: TrainTouch | null = null;
   if (Math.abs(mid.x - body.x) > 59 || Math.abs(mid.z - body.z) > 59 || Math.hypot(mid.x - body.x, mid.z - body.z) > 59) return null;
   for (const offset of [-36, -17.5, 2.1, 21.7, 41.3]) {

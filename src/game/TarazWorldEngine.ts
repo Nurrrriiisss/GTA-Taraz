@@ -1,7 +1,7 @@
 import { fromCar } from './bodywork';
-import { vehicleSpec } from './response';
+import { vehicleSpec, type Division } from './response';
 import { currentRoom } from './interiors';
-import { clearReach, cycleStyle } from './combat';
+import { clearReach, cycleStyle, residentOutfits } from './combat';
 import { collisionIndex } from './spatial';
 import { animateExpress } from './train';
 import { INTRO_LENGTH, ARRIVAL_START, TRAIN_STOP, FOLLOW_SHOT } from './introTiming';
@@ -84,7 +84,7 @@ import {
 } from './tarazMapData';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { stepNpcs } from './tarazNpcs';
-import type { GamePhase, HudSnapshot, InputState, VehicleState } from './types';
+import type { GamePhase, HudSnapshot, InputState, NpcState, VehicleState } from './types';
 import {
   abandonMission,
   buildHudSnapshot,
@@ -97,7 +97,7 @@ import {
   saveSafehouseProgress,
   startMission,
   stepIntroCutscene,
-  stepSimulation,
+  advance,
   type WorldSimState,
 } from './vehiclePhysics';
 
@@ -511,6 +511,19 @@ export class TarazWorldEngine {
     this.arrival = new Arrival(this.nurislam.actor);
     this.fleet = new FleetView(this.textures.contactShadowMap, TIERS[this.level].cars, this.chores, WHEEL_TURNS);
     this.fleet.wrecked = (id) => !!this.sim.vehicles.find((v) => v.id === id)?.wreck;
+    // Everybody who may come round a corner: passers-by, officers of every unit and the three crews.
+    const officer = (division: Division) => ({ appearance: 'officer' as const, officer: { division } as NpcState['officer'] });
+    this.chores.add(
+      this.cast.rehearse([
+        ...residentOutfits.map((appearance): [{ appearance: NpcState['appearance'] }, number] => [{ appearance }, 3]),
+        [officer('patrol'), 2],
+        [officer('tactical'), 2],
+        [officer('interceptor'), 1],
+        [officer('guard'), 1],
+        ...(['crew_talas', 'crew_cobra', 'crew_wolf'] as const).map((appearance): [{ appearance: NpcState['appearance'] }, number] => [{ appearance }, 1]),
+      ]),
+      () => {}
+    );
     this.fleet.prepare();
     this.scene.add(this.fleet.root);
     this.syncVehicleRigs();
@@ -1521,6 +1534,8 @@ export class TarazWorldEngine {
           this.arrivalCamera(ARRIVAL_START);
           this.drawScene();
         }
+        // A good time to get ready what the game will need.
+        if (this.chores.waiting) this.chores.step(5);
         this.frameId = requestAnimationFrame(this.tick);
         return;
       }
@@ -1531,7 +1546,7 @@ export class TarazWorldEngine {
         this.crowd.activate(this.sim);
         recycleTraffic(this.sim, createVehicle, this.isSoftwareGl ? 8 : 18);
       }
-      stepSimulation(this.sim, input, dt);
+      advance(this.sim, input, dt);
 
       if (this.sim.phase !== prevPhase) {
         document.body.dataset.state = this.sim.phase;

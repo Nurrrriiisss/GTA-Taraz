@@ -132,8 +132,8 @@ test('Traffic fills any district, keeps to the road, and brakes for Nurislam', (
   assert.ok(sim.vehicles.filter((v) => v.ambient).length >= 12);
   assert.ok(off / samples < 0.05, 'off the road ' + off / samples);
   assert.equal(hits, 0);
-  // Stand in front of a moving driver.
-  const v = sim.vehicles.find((c) => c.ambient && Math.hypot(c.vx, c.vz) > 8)!;
+  // Stand in front of a driver who does not turn off before he arrives.
+  const v = sim.vehicles.find((c) => c.ambient && Math.hypot(c.vx, c.vz) > 8 && Math.hypot(c.ambient.to.x - c.x, c.ambient.to.z - c.z) > 35)!;
   sim.vehicles = [v];
   sim.npcs = [];
   sim.player.x = v.x + Math.sin(v.yaw) * 22;

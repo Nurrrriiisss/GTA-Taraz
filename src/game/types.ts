@@ -81,6 +81,11 @@ export interface VehicleState {
   /** Seconds until a burning engine explodes. */
   burn?: number;
   wreck?: { age: number; role: 'none' | 'traffic' };
+  /** Parked and untouched: the physics leaves it out until something happens to it. */
+  rest?: boolean;
+  /** What the driver does now, and the seconds since he last thought about it. */
+  drive?: { throttle: number; steer: number; handbrake: boolean };
+  lag?: number;
   /** Dents, broken parts and hurt machinery. A sound vehicle has none. See damage/. */
   damage?: import('./damage/state').Damage;
   tune?: import('./market').Tune;

@@ -601,6 +601,8 @@ export function doesAABBOverlapRoad(aabb: AABB, road: RoadSegment, pad = 0): boo
 }
 
 export function isPointInTalasRiver(x: number, z: number, extraMargin = 0): boolean {
+  // Nearly every place that is asked for is far from the water.
+  if (Math.abs(x - getTalasRiverCenterX(z)) >= TALAS_RIVER_HALF_WIDTH + extraMargin) return false;
   for (const br of TALAS_RIVER_BRIDGES) {
     const dx = br.x2 - br.x1;
     const dz = br.z2 - br.z1;
@@ -612,8 +614,7 @@ export function isPointInTalasRiver(x: number, z: number, extraMargin = 0): bool
       if (Math.hypot(x - px, z - pz) <= br.width * 0.5) return false;
     }
   }
-  const cx = getTalasRiverCenterX(z);
-  return Math.abs(x - cx) < TALAS_RIVER_HALF_WIDTH + extraMargin;
+  return true;
 }
 
 export interface BuildingBlockSpec {

@@ -125,43 +125,53 @@ function chooseNext(from: RoadNode, to: RoadNode, seed: number): RoadNode {
   return best;
 }
 
-// Distance to the nearest thing in the lane, measured from the front bumper.
+/** What the last look ahead has found: metres to it, and whether it is the player or another car. */
+const ahead = { gap: Infinity, player: false, other: null as VehicleState | null };
+// Distance to the nearest thing in the lane, measured from the front bumper. The answer is reused by the next call.
 export function gapAhead(sim: WorldSimState, v: VehicleState, range: number) {
   const fx = Math.sin(v.yaw),
-    fz = Math.cos(v.yaw);
-  const spec = vehicleSpec(v),
-    nose = spec.length / 2;
-  let gap = Infinity,
-    player = false,
-    other: VehicleState | null = null;
-  const look = (p: Point, width: number, length: number, isPlayer: boolean, car: VehicleState | null = null) => {
+    fz = Math.cos(v.yaw),
+    spec = vehicleSpec(v),
+    nose = spec.length / 2,
+    wide = spec.width / 2,
+    { vehicles, npcs, player: p } = sim;
+  ahead.gap = Infinity;
+  ahead.player = false;
+  ahead.other = null;
+  for (let i = 0; i < vehicles.length; i++) {
+    const o = vehicles[i],
+      dx = o.x - v.x,
+      dz = o.z - v.z;
+    if (dx > 50 || dx < -50 || dz > 50 || dz < -50 || o === v || o.y > 2) continue;
+    const along = dx * fx + dz * fz;
+    if (along < 0.5) continue;
+    const s = vehicleSpec(o),
+      // Project the other body onto this lane, whichever way it points.
+      c = Math.abs(Math.cos(o.yaw - v.yaw)),
+      k = Math.abs(Math.sin(o.yaw - v.yaw));
+    note(along, Math.abs(dx * fz - dz * fx), wide + (s.width * c + s.length * k) / 2 + 0.25, nose + (s.length * c + s.width * k) / 2, range, o.occupiedByPlayer, o);
+  }
+  if (!p.inVehicleId && p.y < 1.6) {
     const dx = p.x - v.x,
       dz = p.z - v.z;
-    const along = dx * fx + dz * fz;
-    if (along < 0.5 || along - nose - length > range) return;
-    if (Math.abs(dx * fz - dz * fx) > spec.width / 2 + width) return;
-    const d = Math.max(0, along - nose - length);
-    if (d < gap) {
-      gap = d;
-      player = isPlayer;
-      other = car;
-    }
-  };
-  for (const o of sim.vehicles) {
-    if (o === v || o.y > 2 || Math.abs(o.x - v.x) > 50 || Math.abs(o.z - v.z) > 50) continue;
-    const s = vehicleSpec(o);
-    // Project the other body onto this lane, whichever way it points.
-    const c = Math.abs(Math.cos(o.yaw - v.yaw)),
-      k = Math.abs(Math.sin(o.yaw - v.yaw));
-    look(o, (s.width * c + s.length * k) / 2 + 0.25, (s.length * c + s.width * k) / 2, o.occupiedByPlayer, o);
+    note(dx * fx + dz * fz, Math.abs(dx * fz - dz * fx), wide + 0.75, nose + 0.4, range, true, null);
   }
-  if (!sim.player.inVehicleId && sim.player.y < 1.6) look(sim.player, 0.75, 0.4, true);
-  for (const n of sim.npcs) {
-    if (n.inPlayerVehicle || n.isDead) continue;
-    if (Math.abs(n.x - v.x) > 30 || Math.abs(n.z - v.z) > 30) continue;
-    look(n, 0.45, 0.4, false);
+  for (let i = 0; i < npcs.length; i++) {
+    const n = npcs[i],
+      dx = n.x - v.x,
+      dz = n.z - v.z;
+    if (dx > 30 || dx < -30 || dz > 30 || dz < -30 || n.inPlayerVehicle || n.isDead) continue;
+    note(dx * fx + dz * fz, Math.abs(dx * fz - dz * fx), wide + 0.45, nose + 0.4, range, false, null);
   }
-  return { gap, player, other: other as VehicleState | null };
+  return ahead;
+}
+function note(along: number, aside: number, wide: number, long: number, range: number, player: boolean, other: VehicleState | null) {
+  if (along < 0.5 || along - long > range || aside > wide) return;
+  const d = Math.max(0, along - long);
+  if (d >= ahead.gap) return;
+  ahead.gap = d;
+  ahead.player = player;
+  ahead.other = other;
 }
 
 // Brake for obstacles, sound the horn at the player and eventually pull around.

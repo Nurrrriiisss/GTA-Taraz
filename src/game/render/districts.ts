@@ -171,6 +171,8 @@ export class Districts {
       bz = b.normal.z,
       { x, y, z } = eye;
     this.count.shown = 0;
+    // The nearest squares come first, so that their houses hide the others before those are painted.
+    const near = this.list.filter((d) => d.near).sort((p, q) => p.away - q.away);
     const seen = (s: Float32Array, i: number, d: number) => {
       const r = s[i + 3] + STEP + 1 + d * 0.026;
       return ax * s[i] + ay * s[i + 1] + az * s[i + 2] + a.constant > -r && bx * s[i] + by * s[i + 1] + bz * s[i + 2] + b.constant > -r;
@@ -181,8 +183,8 @@ export class Districts {
         reach = part === 'detail' ? tier.detail : Infinity;
       shelf.begin();
       if ((part !== 'glow' || night) && (part !== 'shade' || !tier.shadow))
-        for (const d of this.list) {
-          if (!d.near || d.away > reach) continue;
+        for (const d of near) {
+          if (d.away > reach) break;
           for (let i = first[d.index]; i < first[d.index + 1]; i++) {
             const o = i * 4,
               dx = s[o] - x,
@@ -197,11 +199,9 @@ export class Districts {
     }
     // Every tree changes its dress by itself, and not back again at the same place.
     for (const { stocks, wears } of this.species) {
-      const [near] = stocks,
-        { spheres: s, first } = near;
+      const { spheres: s, first } = stocks[0];
       for (const q of stocks) q.seen.begin();
-      for (const d of this.list) {
-        if (!d.near) continue;
+      for (const d of near) {
         for (let i = first[d.index]; i < first[d.index + 1]; i++) {
           const o = i * 4,
             dx = s[o] - x,

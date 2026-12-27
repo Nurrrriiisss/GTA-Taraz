@@ -15,6 +15,9 @@ const gaps: [number, number][] = [
   [-405, -375],
 ];
 
+/** Bends of the river that are drawn together: few for the water, because its mirror costs a lot when it is in sight. */
+const REACH = 3,
+  PIECE = 12;
 /** Water that knows which way it flows, and the stone banks beside it, a few hundred metres apiece. */
 export function buildRiver(water: T.Material, bank: T.Material) {
   const points = TALAS_RIVER_POINTS,
@@ -30,8 +33,8 @@ export function buildRiver(water: T.Material, bank: T.Material) {
     travelled.push(travelled[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].z - points[i - 1].z));
   const pieces: T.Mesh[] = [],
     walls: T.Mesh[] = [];
-  for (let from = 0; from < points.length - 1; from += 3) {
-    const to = Math.min(points.length - 1, from + 3),
+  for (let from = 0; from < points.length - 1; from += REACH) {
+    const to = Math.min(points.length - 1, from + REACH),
       pos: number[] = [],
       flow: number[] = [],
       dir: number[] = [],
@@ -57,6 +60,8 @@ export function buildRiver(water: T.Material, bank: T.Material) {
     g.computeBoundingSphere();
     const mesh = new T.Mesh(g, water);
     mesh.name = 'River';
+    // After everything that may hide it, see glimpse.ts.
+    mesh.renderOrder = 70;
     mesh.receiveShadow = true;
     pieces.push(mesh);
   }
@@ -80,7 +85,7 @@ export function buildRiver(water: T.Material, bank: T.Material) {
       if (len * (t1 - t0) < 2) continue;
       const mid = (t0 + t1) / 2;
       for (const side of [-1, 1])
-        (boxes[Math.floor(i / 3)] ??= []).push(
+        (boxes[Math.floor(i / PIECE)] ??= []).push(
           new T.BoxGeometry(2.4, 0.95, len * (t1 - t0) + 1.5)
             .rotateY(Math.atan2(dx, dz))
             .translate(a.x + dx * mid + side * (TALAS_RIVER_HALF_WIDTH + 1), -0.16, a.z + dz * mid)

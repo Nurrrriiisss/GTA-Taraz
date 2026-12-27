@@ -1,4 +1,4 @@
-import { INTERIORS, localPoint } from './interiors';
+import { INTERIORS } from './interiors';
 import { GROUNDS, inGround, LANDMARKS } from './landmarks';
 import {
   ABAI_ROUNDABOUT,
@@ -61,38 +61,60 @@ export function groundAt(x: number, z: number) {
 const found = { y: 0, kind: 'soil' as Ground };
 export function surfaceAt(x: number, z: number) {
   kind = 'floor';
-  for (const r of INTERIORS) {
-    if (Math.abs(x - r.x) > 32 || Math.abs(z - r.z) > 32) continue;
-    const q = localPoint(r, { x, z });
-    if (Math.abs(q.x) < r.w / 2 && Math.abs(q.z) < r.d / 2)
-      return r.kind === 'hall' && Math.abs(q.x) < 1.95 ? 0.101 : 0.082;
+  // This is asked for every foot, tyre and piece of scrap, so it leaves nothing for the garbage collector.
+  for (let i = 0; i < INTERIORS.length; i++) {
+    const r = INTERIORS[i],
+      dx = x - r.x,
+      dz = z - r.z;
+    if (dx > 32 || dx < -32 || dz > 32 || dz < -32) continue;
+    const c = Math.cos(r.yaw),
+      s = Math.sin(r.yaw),
+      u = Math.abs(dx * c - dz * s),
+      v = dx * s + dz * c;
+    if (u < r.w / 2 && Math.abs(v) < r.d / 2) return r.kind === 'hall' && u < 1.95 ? 0.101 : 0.082;
     // The slab before the door.
-    if (Math.abs(q.x) < 3.9 && q.z > 0 && q.z < r.d / 2 + 2.85) return 0.11;
+    if (u < 3.9 && v > 0 && v < r.d / 2 + 2.85) return 0.11;
   }
   const ramp = rampAt(x, z);
   kind = 'metal';
   if (ramp > 0) return ramp;
   let top = SOIL;
   kind = 'stone';
-  for (const { site, steps, reach } of slabs) {
-    if (Math.abs(x - site.x) > reach || Math.abs(z - site.z) > reach) continue;
-    for (const [u, v, w, d, h] of steps) {
-      if (h <= top) continue;
-      const q = inside(x, z, site, 1e3, 1e3)!;
-      if (Math.abs(q.u - u) <= w / 2 && Math.abs(q.v - v) <= d / 2) top = h;
+  for (let i = 0; i < slabs.length; i++) {
+    const { site, steps, reach } = slabs[i],
+      dx = x - site.x,
+      dz = z - site.z;
+    if (dx > reach || dx < -reach || dz > reach || dz < -reach) continue;
+    const c = Math.cos(site.yaw),
+      s = Math.sin(site.yaw),
+      u = dx * c - dz * s,
+      v = dx * s + dz * c;
+    for (let k = 0; k < steps.length; k++) {
+      const q = steps[k];
+      if (q[4] > top && Math.abs(u - q[0]) <= q[2] / 2 && Math.abs(v - q[1]) <= q[3] / 2) top = q[4];
     }
   }
   if (top > 0) return top;
-  for (const p of TARAZ_PAYNSPRAYS) if (Math.abs(x - p.x) < 4.6 && Math.abs(z - p.z) < 4.6) return 0.08;
-  for (const d of discs) if (Math.hypot(x - d.x, z - d.z) < d.r) return d.y;
-  const ring = Math.hypot(x - ABAI_ROUNDABOUT.x, z - ABAI_ROUNDABOUT.z);
-  if (inside(x, z, platform, 96, 26.5)) return PLATFORM;
+  for (let i = 0; i < TARAZ_PAYNSPRAYS.length; i++) {
+    const p = TARAZ_PAYNSPRAYS[i];
+    if (Math.abs(x - p.x) < 4.6 && Math.abs(z - p.z) < 4.6) return 0.08;
+  }
+  for (let i = 0; i < discs.length; i++) {
+    const d = discs[i];
+    if ((x - d.x) ** 2 + (z - d.z) ** 2 < d.r * d.r) return d.y;
+  }
+  const rx = x - ABAI_ROUNDABOUT.x,
+    rz = z - ABAI_ROUNDABOUT.z,
+    ring = Math.sqrt(rx * rx + rz * rz);
+  if (Math.abs(x - platform.x) < 60 && Math.abs(z - platform.z) < 60 && inside(x, z, platform, 96, 26.5)) return PLATFORM;
   kind = ring < ABAI_ROUNDABOUT.innerRadius ? 'grass' : 'asphalt';
   if (ring < ABAI_ROUNDABOUT.outerRadius + 1.5) return ring < ABAI_ROUNDABOUT.innerRadius ? 0.43 : 0.02;
-  for (const r of roadsByCell.at(x, z)) {
-    const dx = r.x2 - r.x1,
+  const roads = roadsByCell.at(x, z);
+  for (let i = 0; i < roads.length; i++) {
+    const r = roads[i],
+      dx = r.x2 - r.x1,
       dz = r.z2 - r.z1,
-      len = Math.hypot(dx, dz),
+      len = Math.sqrt(dx * dx + dz * dz),
       along = ((x - r.x1) * dx + (z - r.z1) * dz) / len,
       aside = Math.abs((x - r.x1) * dz - (z - r.z1) * dx) / len;
     if (along < -r.width / 2 || along > len + r.width / 2) continue;

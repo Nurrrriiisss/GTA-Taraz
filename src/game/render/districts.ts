@@ -1,35 +1,35 @@
 import * as T from 'three';
-import { DISTRICT, districtKey } from '../cityMeshes';
-import { STATIC } from './shadows';
+import { districtKey } from '../cityMeshes';
 import type { Tier } from './quality';
+import { Stock } from './stock';
 
 /**
  * solid   houses, trunks, poles, streets: always shown with their district
  * detail  balconies, chimneys, porches: only nearby
- * leafy   trees made of leaves, up close
- * plain   the same trees as simple crowns
+ * leafy   trees made of leaves
+ * plain   the same trees as simple crowns, for the distance
  * glow    halos of the street lamps, at night
  * shade   painted shadows for GPUs that draw no real ones
  */
 export type Part = 'solid' | 'detail' | 'leafy' | 'plain' | 'glow' | 'shade';
+const TREES: Part[] = ['leafy', 'plain'];
 interface District {
-  group: T.Group;
+  /** Around everything in it. */
   sphere: T.Sphere;
-  parts: Record<Part, T.Mesh[]>;
   /** Drawn in full detail. The far city hides its copy. */
   near: boolean;
+  /** Metres from the eye to its edge, as far as it is near. */
+  away: number;
   index: number;
 }
-const parts = (): Record<Part, T.Mesh[]> => ({
-  solid: [],
-  detail: [],
-  leafy: [],
-  plain: [],
-  glow: [],
-  shade: [],
-});
+/** Metres that the eye may move, and the cosine of the angle it may turn, before the lists are made anew. */
+const STEP = 1.6,
+  TURN = Math.cos(0.022);
 
-/** The city in squares of 256 metres. One test per square decides about everything inside. */
+/**
+ * The city in squares of 256 metres. A square decides which of its houses and trees are looked at at
+ * all. Those in the picture go into one list for each kind of thing, see stock.ts.
+ */
 export class Districts {
   readonly root = new T.Group();
   readonly list: District[] = [];
@@ -37,6 +37,21 @@ export class Districts {
   readonly flags: T.DataTexture;
   private byKey = new Map<string, District>();
   private bits: Uint8Array;
+  private waiting = new Map<string, { part: Part; meshes: T.InstancedMesh[] }>();
+  private sheets = new Map<T.Material, { mesh: T.Mesh; district: District }[]>();
+  /** One stock for each kind of thing. */
+  readonly stocks: { part: Part; stock: Stock }[] = [];
+  private quilts: { mesh: T.BatchedMesh; owner: District[] }[] = [];
+  /** The same trees with leaves and without, and which of the two each tree wears now. */
+  private species: { stocks: [Stock, Stock]; wears: Uint8Array }[] = [];
+  private eye = new T.Vector3(1e9, 0, 0);
+  private ahead = new T.Vector3();
+  private last = '';
+  private castAt = new T.Vector3(1e9, 0, 0);
+  private castDir = new T.Vector3();
+  /** Squares in full detail, and copies in the picture. For the performance overlay. */
+  readonly count = { near: 0, shown: 0 };
+
   constructor(limit = 1024) {
     this.root.name = 'Districts';
     this.bits = new Uint8Array(limit);
@@ -46,85 +61,220 @@ export class Districts {
   private district(key: string) {
     let d = this.byKey.get(key);
     if (!d) {
-      d = {
-        group: new T.Group(),
-        sphere: new T.Sphere(new T.Vector3(), -1),
-        parts: parts(),
-        near: false,
-        index: this.list.length,
-      };
+      d = { sphere: new T.Sphere(new T.Vector3(), -1), near: false, away: Infinity, index: this.list.length };
       this.byKey.set(key, d);
       this.list.push(d);
-      this.root.add(d.group);
     }
     return d;
   }
-  indexAt(x: number, z: number) {
-    return this.district(districtKey(x, z)).index;
-  }
-  /** Meshes must carry userData.district, as partitionInstances() leaves them. */
+  indexAt = (x: number, z: number) => this.district(districtKey(x, z)).index;
+
+  /**
+   * Things that come many times are given as instanced meshes, whole or in pieces. Other meshes must
+   * carry the key of their district in userData.
+   */
   add(part: Part, meshes: T.Mesh[]) {
     for (const mesh of meshes) {
-      const d = this.district(mesh.userData.district);
+      const material = mesh.material as T.Material;
       if (mesh instanceof T.InstancedMesh) {
-        if (!mesh.boundingSphere) mesh.computeBoundingSphere();
-        d.sphere.union(mesh.boundingSphere!);
-      } else {
-        if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
-        d.sphere.union(mesh.geometry.boundingSphere!);
+        const key = [part, material.uuid, mesh.geometry.uuid, mesh.castShadow].join(),
+          w = this.waiting.get(key);
+        if (w) w.meshes.push(mesh);
+        else this.waiting.set(key, { part, meshes: [mesh] });
+        continue;
       }
-      if (mesh.castShadow && (part === 'solid' || part === 'plain')) mesh.layers.enable(STATIC);
-      d.parts[part].push(mesh);
-      d.group.add(mesh);
+      const list = this.sheets.get(material) ?? [];
+      list.push({ mesh, district: this.district(mesh.userData.district) });
+      this.sheets.set(material, list);
     }
   }
-  /** Nothing in here ever moves, so its matrices are settled once. */
+  /** Nothing in here ever moves, so everything is filed once and for all. */
   freeze() {
+    const trees: Partial<Record<Part, Stock[]>> = {};
+    for (const { part, meshes } of this.waiting.values()) {
+      const stock = new Stock(meshes, this.indexAt, part === 'solid' || part === 'plain');
+      this.stocks.push({ part, stock });
+      if (TREES.includes(part)) (trees[part] ??= []).push(stock);
+      this.root.add(...stock.meshes);
+    }
+    this.waiting.clear();
+    for (const { stock } of this.stocks) {
+      stock.sort(this.list.length);
+      const s = stock.spheres,
+        ball = new T.Sphere();
+      for (const d of this.list)
+        for (let i = stock.first[d.index]; i < stock.first[d.index + 1]; i++) d.sphere.union(ball.set(_at.fromArray(s, i * 4), s[i * 4 + 3]));
+    }
+    trees.leafy?.forEach((leafy, i) => {
+      this.species.push({ stocks: [leafy, trees.plain![i]], wears: new Uint8Array(leafy.count).fill(1) });
+    });
+    for (const [material, list] of this.sheets) {
+      const [first] = list,
+        vertices = list.reduce((n, q) => n + q.mesh.geometry.attributes.position.count, 0),
+        corners = list.reduce((n, q) => n + q.mesh.geometry.index!.count, 0),
+        quilt = new T.BatchedMesh(list.length, vertices, corners, material);
+      quilt.name = 'Streets';
+      quilt.receiveShadow = first.mesh.receiveShadow;
+      quilt.renderOrder = first.mesh.renderOrder;
+      quilt.frustumCulled = quilt.matrixAutoUpdate = quilt.sortObjects = false;
+      for (const { mesh, district } of list) {
+        mesh.geometry.computeBoundingSphere();
+        district.sphere.union(mesh.geometry.boundingSphere!);
+        quilt.setVisibleAt(quilt.addInstance(quilt.addGeometry(mesh.geometry)), false);
+        mesh.geometry.dispose();
+      }
+      this.quilts.push({ mesh: quilt, owner: list.map((q) => q.district) });
+      this.root.add(quilt);
+    }
+    this.sheets.clear();
     this.root.updateMatrixWorld(true);
     this.root.updateMatrixWorld = () => {};
   }
+
   update(eye: T.Vector3, frustum: T.Frustum, tier: Tier, night: boolean, range = tier.range) {
     let changed = false;
+    this.count.near = 0;
     for (const d of this.list) {
       if (d.sphere.radius < 0) continue;
-      const dist = Math.max(0, d.sphere.center.distanceTo(eye) - d.sphere.radius),
-        near = dist < range;
-      if (near !== d.near) {
-        d.near = near;
-        this.bits[d.index] = near ? 255 : 0;
-        changed = true;
-      }
-      // Whatever stands close may throw its shadow into the picture from behind the camera.
-      const seen = (d.group.visible = near && (dist < 60 || frustum.intersectsSphere(d.sphere)));
-      if (!seen) continue;
-      const leafy = dist < tier.leaves,
-        detail = dist < tier.detail;
-      for (const m of d.parts.detail) m.visible = detail;
-      for (const m of d.parts.leafy) m.visible = leafy;
-      for (const m of d.parts.plain) m.visible = !leafy;
-      for (const m of d.parts.glow) m.visible = night;
-      for (const m of d.parts.shade) m.visible = !tier.shadow;
+      d.away = Math.max(0, d.sphere.center.distanceTo(eye) - d.sphere.radius);
+      // A little later on the way out than on the way in.
+      const near = d.away < (d.near ? range * 1.04 : range);
+      if (near) this.count.near++;
+      if (near === d.near) continue;
+      d.near = near;
+      this.bits[d.index] = near ? 255 : 0;
+      changed = true;
     }
-    if (changed) this.flags.needsUpdate = true;
+    if (changed) {
+      this.flags.needsUpdate = true;
+      for (const { mesh, owner } of this.quilts) owner.forEach((d, i) => mesh.setVisibleAt(i, d.near));
+    }
+    // Straight ahead is where the near plane faces.
+    const dir = _dir.copy(frustum.planes[5].normal),
+      way = [range, tier.detail, tier.leaves, tier.shadow > 0, night].join();
+    if (!changed && way === this.last && this.eye.distanceToSquared(eye) < STEP * STEP && this.ahead.dot(dir) > TURN) return;
+    if (way !== this.last) this.castAt.x = 1e9;
+    this.last = way;
+    this.eye.copy(eye);
+    this.ahead.copy(dir);
+    this.fill(eye, frustum, tier, night);
   }
-  /** Show every static caster within `r` metres for the wide shadow map. Returns the undo. */
-  show = (at: T.Vector3, r: number) => {
-    const undo: [T.Object3D, boolean][] = [];
-    const set = (o: T.Object3D, visible: boolean) => {
-      undo.push([o, o.visible]);
-      o.visible = visible;
+  /** Which copies are in the picture. The planes give way a little, so the lists last for some frames. */
+  private fill(eye: T.Vector3, { planes }: T.Frustum, tier: Tier, night: boolean) {
+    // The sides only: water and wet streets also mirror what is above and below the picture.
+    const [a, b] = planes,
+      ax = a.normal.x,
+      ay = a.normal.y,
+      az = a.normal.z,
+      bx = b.normal.x,
+      by = b.normal.y,
+      bz = b.normal.z,
+      { x, y, z } = eye;
+    this.count.shown = 0;
+    const seen = (s: Float32Array, i: number, d: number) => {
+      const r = s[i + 3] + STEP + 1 + d * 0.026;
+      return ax * s[i] + ay * s[i + 1] + az * s[i + 2] + a.constant > -r && bx * s[i] + by * s[i + 1] + bz * s[i + 2] + b.constant > -r;
     };
-    for (const d of this.list) {
-      const inside = d.sphere.radius >= 0 && Math.hypot(d.sphere.center.x - at.x, d.sphere.center.z - at.z) < r + DISTRICT * 0.7;
-      set(d.group, inside);
-      if (inside) for (const m of d.parts.plain) set(m, true);
+    for (const { part, stock } of this.stocks) {
+      if (TREES.includes(part)) continue;
+      const { seen: shelf, spheres: s, first, matrices, colors } = stock,
+        reach = part === 'detail' ? tier.detail : Infinity;
+      shelf.begin();
+      if ((part !== 'glow' || night) && (part !== 'shade' || !tier.shadow))
+        for (const d of this.list) {
+          if (!d.near || d.away > reach) continue;
+          for (let i = first[d.index]; i < first[d.index + 1]; i++) {
+            const o = i * 4,
+              dx = s[o] - x,
+              dy = s[o + 1] - y,
+              dz = s[o + 2] - z,
+              far = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (far - s[o + 3] < reach && seen(s, o, far)) shelf.put(matrices, colors, i);
+          }
+        }
+      shelf.end();
+      this.count.shown += shelf.count;
     }
-    return () => undo.forEach(([o, visible]) => (o.visible = visible));
+    // Every tree changes its dress by itself, and not back again at the same place.
+    for (const { stocks, wears } of this.species) {
+      const [near] = stocks,
+        { spheres: s, first } = near;
+      for (const q of stocks) q.seen.begin();
+      for (const d of this.list) {
+        if (!d.near) continue;
+        for (let i = first[d.index]; i < first[d.index + 1]; i++) {
+          const o = i * 4,
+            dx = s[o] - x,
+            dy = s[o + 1] - y,
+            dz = s[o + 2] - z,
+            far = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          const w = (wears[i] = far < tier.leaves * (wears[i] ? 0.95 : 1.05) ? 0 : 1);
+          if (seen(s, o, far)) stocks[w].seen.put(stocks[w].matrices, stocks[w].colors, i);
+        }
+      }
+      for (const q of stocks) {
+        q.seen.end();
+        this.count.shown += q.seen.count;
+      }
+    }
+  }
+  /**
+   * What throws shadows into the map around the player: a square of `reach` metres to each side of
+   * `at`, seen from the light.
+   */
+  casters(at: T.Vector3, light: T.Vector3, reach: number) {
+    if (this.castAt.distanceToSquared(at) < 1 && this.castDir.dot(light) > 0.99999) return;
+    this.castAt.copy(at);
+    this.castDir.copy(light);
+    const right = _dir.set(light.z, 0, -light.x);
+    if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+    right.normalize();
+    const up = _at.crossVectors(light, right),
+      // Towards the sun, shadows of tall houses come from further away.
+      far = reach * 1.5 + 40 / Math.max(0.12, light.y);
+    this.gather(({ part, stock }, d, shelf) => {
+      if (d.sphere.radius < 0 || Math.hypot(d.sphere.center.x - at.x, d.sphere.center.z - at.z) > far + d.sphere.radius) return;
+      const { spheres: s, first } = stock,
+        wears = part === 'solid' || part === 'detail' ? null : this.wearsOf(stock);
+      for (let i = first[d.index]; i < first[d.index + 1]; i++) {
+        if (wears && TREES[wears[i]] !== part) continue;
+        const o = i * 4,
+          dx = s[o] - at.x,
+          dy = s[o + 1] - at.y,
+          dz = s[o + 2] - at.z,
+          r = reach * 1.42 + s[o + 3] + 1.5;
+        if (Math.abs(dx * right.x + dy * right.y + dz * right.z) < r && Math.abs(dx * up.x + dy * up.y + dz * up.z) < r) shelf.put(stock.matrices, null, i);
+      }
+    });
+  }
+  private wearsOf(stock: Stock) {
+    return this.species.find((q) => q.stocks.includes(stock))!.wears;
+  }
+  private gather(pick: (kind: { part: Part; stock: Stock }, d: District, shelf: NonNullable<Stock['cast']>) => void) {
+    for (const kind of this.stocks) {
+      const shelf = kind.stock.cast;
+      if (!shelf) continue;
+      shelf.begin();
+      for (const d of this.list) pick(kind, d, shelf);
+      shelf.end();
+    }
+  }
+  /** Every static caster within `r` metres for the wide shadow map. The next frame needs the others again. */
+  show = (at: T.Vector3, r: number) => {
+    this.gather(({ part, stock }, d, shelf) => {
+      if ((part !== 'solid' && part !== 'plain') || d.sphere.radius < 0) return;
+      if (Math.hypot(d.sphere.center.x - at.x, d.sphere.center.z - at.z) > r + d.sphere.radius) return;
+      const { spheres: s, first } = stock;
+      for (let i = first[d.index]; i < first[d.index + 1]; i++) if (Math.hypot(s[i * 4] - at.x, s[i * 4 + 2] - at.z) < r + s[i * 4 + 3]) shelf.put(stock.matrices, null, i);
+    });
+    return () => void (this.castAt.x = 1e9);
   };
   dispose() {
     this.flags.dispose();
   }
 }
+const _at = new T.Vector3(),
+  _dir = new T.Vector3();
 
 /**
  * Single pieces that stand still: landmarks, shops, bridges, lawns. Each is shown up to a

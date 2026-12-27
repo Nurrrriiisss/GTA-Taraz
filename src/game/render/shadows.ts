@@ -94,7 +94,9 @@ const FULL = 'varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.
  * if a pass saw other lights than the picture does, three.js would check all materials again.
  */
 export const LIGHTS = 30,
-  STATIC = 3;
+  STATIC = 3,
+  /** Copies that only throw shadows around the player, see stock.ts. No other camera sees them. */
+  CASTER = 4;
 const BLOCK = 8;
 const _turn = new T.Matrix4(),
   _axis = new T.Vector3(),
@@ -134,6 +136,7 @@ export class SunShadows {
   ) {
     // Any bit beyond the first makes three.js use this mask instead of the camera's.
     light.shadow.camera.layers.enable(STATIC);
+    light.shadow.camera.layers.enable(CASTER);
     this.lightsOnly.layers.set(LIGHTS);
     this.farCamera.layers.set(STATIC);
     this.farMap = new T.WebGLRenderTarget(4, 4, { format: T.RedFormat, depthBuffer: true });

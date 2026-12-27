@@ -21,6 +21,7 @@ import { inWater, talasWake } from './talas';
 import { inCity, streetAccess } from './navigation';
 import { buildCity } from './cityScene';
 import * as THREE from 'three';
+import { sortShadows } from './render/depth';
 import { beacon } from './render/effects';
 import { fuse, sleepWhenHidden } from './render/fuse';
 import { Governor } from './render/governor';
@@ -536,6 +537,7 @@ export class TarazWorldEngine {
     this.scene.add(this.sideJobBeacon);
 
     this.stage.settleLights();
+    sortShadows(this.scene);
 
     // Bind window & mouse orbit listeners
     window.addEventListener('resize', this.handleResize);
@@ -588,6 +590,11 @@ export class TarazWorldEngine {
     });
   }
 
+  /** Small things are left out where they would be less than two pixels high. */
+  private within(o: THREE.Object3D, reach: number) {
+    const { x, z } = this.camera.position;
+    return (o.position.x - x) ** 2 + (o.position.z - z) ** 2 < (reach / this.carScene.zoom) ** 2;
+  }
   private createBeaconGroup(hexColor: number, beamHeight: number): THREE.Group {
     return beacon(hexColor, beamHeight, this.windTimeUniform);
   }
@@ -596,6 +603,7 @@ export class TarazWorldEngine {
   private prepare(rig: CharacterVisualRig): CharacterVisualRig {
     dressBones(rig);
     sleepWhenHidden(rig.root);
+    sortShadows(rig.root);
     return rig;
   }
   private headlights!: ReturnType<typeof headlightPool>;
@@ -1622,6 +1630,9 @@ export class TarazWorldEngine {
         if (!beacon) continue;
         const show = this.sim.activeMission === null && !this.sim.completedMissionIds.includes(m.id);
         beacon.visible = show;
+        // The ring on the ground and the arrow are only made out nearby. The beam shows the way.
+        const close = this.within(beacon, 340);
+        beacon.children[0].visible = beacon.children[2].visible = close;
         if (show) {
           beacon.children[2].rotation.y += dt * 2.2;
           beacon.children[2].position.y = 3.2 + Math.sin(this.sim.elapsedTime * 3) * 0.35;
@@ -1671,9 +1682,8 @@ export class TarazWorldEngine {
       for (const coin of TARAZ_COLLECTIBLES) {
         const mesh = this.collectibleMeshes[coin.id];
         if (!mesh) continue;
-        const collected = this.sim.collectedIds.includes(coin.id);
-        mesh.visible = !collected;
-        if (!collected) {
+        mesh.visible = this.within(mesh, 190) && !this.sim.collectedIds.includes(coin.id);
+        if (mesh.visible) {
           mesh.children[0].rotation.y += dt * 2.5;
           mesh.children[1].rotation.y -= dt * 3.2;
         }
@@ -1684,7 +1694,7 @@ export class TarazWorldEngine {
         const pState = this.sim.pickups[i];
         const mesh = this.pickupMeshes[pState.id];
         if (!mesh) continue;
-        mesh.visible = pState.cooldown <= 0;
+        mesh.visible = pState.cooldown <= 0 && this.within(mesh, 230);
         if (mesh.visible && mesh.children[1]) {
           mesh.children[1].rotation.y += dt * 2.2;
         }

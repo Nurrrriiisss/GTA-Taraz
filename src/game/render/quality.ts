@@ -34,7 +34,7 @@ export interface Tier {
   /** Full detail, then the simplified city up to the haze, in metres. */
   range: number;
   horizon: number;
-  /** Balconies, chimneys and leafy trees, in metres. */
+  /** How far balconies and chimneys, and trees made of leaves are drawn, each for itself, in metres. */
   detail: number;
   leaves: number;
   /** Limits of the picture: device pixels per CSS pixel and millions of pixels shaded. */
@@ -61,8 +61,8 @@ export const TIERS: Record<Level, Tier> = {
     cars: { full: 24, middle: 75, end: 260, fine: 4, plain: 8 },
     range: 230,
     horizon: 1100,
-    detail: 90,
-    leaves: 45,
+    detail: 130,
+    leaves: 90,
     pixelRatio: 1,
     megapixels: 1.25,
   },
@@ -85,8 +85,8 @@ export const TIERS: Record<Level, Tier> = {
     cars: { full: 34, middle: 100, end: 310, fine: 6, plain: 14 },
     range: 300,
     horizon: 1600,
-    detail: 150,
-    leaves: 90,
+    detail: 220,
+    leaves: 160,
     pixelRatio: 1.5,
     megapixels: 1.75,
   },
@@ -109,8 +109,8 @@ export const TIERS: Record<Level, Tier> = {
     cars: { full: 48, middle: 140, end: 340, fine: 10, plain: 20 },
     range: 400,
     horizon: 2400,
-    detail: 260,
-    leaves: 150,
+    detail: 340,
+    leaves: 260,
     pixelRatio: 2,
     megapixels: 3.7,
   },
@@ -134,8 +134,8 @@ export const TIERS: Record<Level, Tier> = {
     cars: { full: 75, middle: 210, end: 420, fine: 12, plain: 24 },
     range: 480,
     horizon: 2800,
-    detail: 320,
-    leaves: 200,
+    detail: 480,
+    leaves: 360,
     pixelRatio: 2,
     megapixels: 6.2,
   },

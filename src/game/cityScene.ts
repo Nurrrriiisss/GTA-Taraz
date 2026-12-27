@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { storefront } from './architecture';
-import { districtKey, partitionInstances } from './cityMeshes';
+import { districtKey } from './cityMeshes';
 import { lampLight, lotShadows, shadeTrees } from './districtLight';
 import { buildInterior } from './interiorMeshes';
 import { INTERIORS } from './interiors';
@@ -131,7 +131,7 @@ export function buildCity(stage: Stage, textures: ProceduralTextureSet): City {
     buildInstancedParkBenches(TARAZ_BENCHES, true),
     buildInstancedUrbanProps(TARAZ_URBAN_PROPS, true),
   ])
-    for (const m of [...group.children]) districts.add('detail', partitionInstances(m as T.InstancedMesh));
+    districts.add('detail', [...group.children] as T.InstancedMesh[]);
 
   const trees = buildTrees(TARAZ_TREES, textures.barkMap);
   districts.add('solid', trees.trunks);
@@ -349,7 +349,7 @@ function layTrack(path: readonly { x: number; z: number }[], surfaces: Stage['su
 function railway({ scenery, districts, surfaces }: Stage) {
   const { line, ties } = layTrack(TARAZ_RAILWAY_PATH, surfaces);
   scenery.fixed(...line);
-  districts.add('detail', partitionInstances(ties));
+  districts.add('detail', [ties]);
 }
 /** A bed of gravel with sloping shoulders. */
 export function ballast(length: number) {
@@ -483,9 +483,8 @@ function streets({ districts, surfaces }: Stage) {
   }
   paving.count = paved;
   paving.receiveShadow = true;
-  const strips = partitionInstances(paving);
-  for (const m of strips) m.renderOrder = 50;
-  districts.add('solid', strips);
+  paving.renderOrder = 50;
+  districts.add('solid', [paving]);
 
   // Zebra crossings and stop lines where avenues meet.
   for (const r of TARAZ_ROADS) {
@@ -514,9 +513,8 @@ function streets({ districts, surfaces }: Stage) {
     marks.setColorAt(i, tint.setHex(c));
   });
   marks.receiveShadow = true;
-  const painted = partitionInstances(marks);
-  for (const m of painted) m.renderOrder = 30;
-  districts.add('solid', painted);
+  marks.renderOrder = 30;
+  districts.add('solid', [marks]);
 }
 
 /** Abai / Kosheney: the ring, its lane marking and the monument in the middle. */
@@ -584,5 +582,5 @@ function streetLamps() {
   const lamps = new T.InstancedMesh(shape, m, TARAZ_STREETLIGHTS.length);
   TARAZ_STREETLIGHTS.forEach(([x, z, yaw], i) => lamps.setMatrixAt(i, place(x, 0, z, yaw)));
   lamps.castShadow = lamps.receiveShadow = true;
-  return partitionInstances(lamps);
+  return [lamps];
 }

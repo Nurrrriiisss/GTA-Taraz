@@ -8,6 +8,7 @@ import { Mirror } from './mirror';
 import { blankLook, lookAt } from './palette';
 import { Post, type Lens, type Overlay } from './post';
 import type { Tier } from './quality';
+import { Glimpse } from './glimpse';
 import { WATER_LEVEL } from './river';
 import { LIGHTS, STATIC, SunShadows } from './shadows';
 import { CloudShade, SilkSky, SkyProbe } from './sky';
@@ -91,6 +92,7 @@ export class Stage {
     this.shadows = new SunShadows(renderer, this.sun, tier);
     this.clouds = new CloudShade(renderer);
     this.simplify();
+    this.water = new Glimpse(renderer);
     this.mirror = new Mirror(renderer, this.post.colour(false).type as T.TextureDataType);
     const u = airUniforms;
     u.uShadowInfo.value = this.shadows.info;
@@ -131,6 +133,7 @@ export class Stage {
   }
   /** All lights share the same layers, see shadows.ts. Call after the last one was added. */
   settleLights() {
+    this.water.watch(this.river, () => this.camera);
     this.scene.traverse((o) => {
       if (!(o instanceof T.Light)) return;
       o.layers.enable(LIGHTS);
@@ -168,6 +171,7 @@ export class Stage {
   jumped() {
     this.shadows.invalidate();
     this.clouds.forget();
+    this.water.forget();
     this.post.cut();
   }
   /** Set the hour, the weather and the clock that drives wind, water and clouds. */
@@ -287,6 +291,7 @@ export class Stage {
     this.rim.updateMatrixWorld();
     this.rim.target.updateMatrixWorld();
     this.calls = this.triangles = 0;
+    if (tier.shadow) this.districts.casters(this.sun.target.position, this.keyDir, tier.shadowReach);
     this.shadows.update(this.scene, focus, this.keyDir, this.districts.show);
     this.tally(this.shadows);
     this.reflect(shot);
@@ -323,17 +328,29 @@ export class Stage {
     this.triangles += work.triangles;
   }
   /** Draw the mirrored city when water, a wet street or a polished floor will show it. */
+  /** Whether any of the river can be seen past the houses. */
+  private water: Glimpse;
+  private camera: T.Camera | null = null;
+  private mirrored = false;
   private reflect(shot: Shot) {
     const { tier } = this,
       info = airUniforms.uMirrorInfo.value,
       eye = shot.camera.position;
     if (!tier.mirror) return;
-    let level: number | null = null;
+    let level: number | null = null,
+      close = false;
+    this.camera = shot.camera;
+    this.water.poll();
     if (!shot.indoors)
       for (const m of this.river) {
-        const s = m.geometry.boundingSphere!;
-        if (s.center.distanceTo(eye) - s.radius < 460 && this.frustum.intersectsSphere(s)) level = WATER_LEVEL;
+        const s = m.geometry.boundingSphere!,
+          away = s.center.distanceTo(eye) - s.radius;
+        if (away > 460 || !this.frustum.intersectsSphere(s)) continue;
+        level = WATER_LEVEL;
+        close ||= away < 25;
       }
+    // Behind houses nobody misses the mirror. The last picture stays, in case the water comes out.
+    if (level !== null && !close && this.mirrored && this.water.hidden) level = null;
     const wet = tier.wetMirror && air.y > 0.03 && eye.y < 40;
     // The floors of the halls lie a little above the street.
     if (level === null && (wet || (shot.indoors && tier.wetMirror))) level = shot.indoors ? 0.084 : 0;
@@ -349,6 +366,7 @@ export class Stage {
       picture = this.mirror.render(this.scene, shot.camera, level, fx);
     for (const o of hidden) o.visible = true;
     airUniforms.uMirror.value = picture ?? BLACK;
+    this.mirrored = true;
     info.z = wet ? 1 : 0;
     info.w = shot.indoors ? 1 : 0;
     this.tally(this.renderer.info.render);
@@ -362,6 +380,7 @@ export class Stage {
     this.shadows.dispose();
     this.clouds.dispose();
     this.mirror.free();
+    this.water.dispose();
     this.post.dispose();
     this.districts.dispose();
     landTexture.dispose();

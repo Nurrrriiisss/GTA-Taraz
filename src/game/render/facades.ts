@@ -1,6 +1,5 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { partitionInstances } from '../cityMeshes';
 import type { BuildingBlockSpec } from '../tarazMapData';
 import { withAir } from './atmosphere';
 
@@ -420,14 +419,14 @@ export function residentialBlocks(lots: BuildingBlockSpec[]): Residential {
       mesh.setColorAt(i, tint.setHex(color));
     });
     mesh.castShadow = mesh.receiveShadow = true;
-    return partitionInstances(mesh);
+    return mesh;
   };
   for (const m of [bodies, roofs, slabs]) m.castShadow = m.receiveShadow = true;
   return {
-    blocks: [bodies, roofs, slabs].flatMap((m) => partitionInstances(m)),
+    blocks: [bodies, roofs, slabs],
     details: [
-      ...pack(balconyGeometry(), new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }), balconies),
-      ...pack(new T.BoxGeometry(), new T.MeshStandardMaterial({ roughness: 0.88 }), boxes),
+      pack(balconyGeometry(), new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }), balconies),
+      pack(new T.BoxGeometry(), new T.MeshStandardMaterial({ roughness: 0.88 }), boxes),
     ],
   };
 }

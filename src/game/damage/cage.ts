@@ -204,14 +204,12 @@ const _axes = new Float32Array(6),
 /** Where the body begins when one comes along d at `a` across, before any damage. */
 export function skinAt(b: Anatomy, dx: number, dz: number, ux: number, uz: number, a: number) {
   // Enter the rectangle W by L along (dx, dz), on the line through a times u.
-  const ox = ux * a,
-    oz = uz * a;
   let near = -Infinity,
     far = Infinity;
-  for (const [o, d, r] of [
-    [ox, dx, b.W],
-    [oz, dz, b.L],
-  ]) {
+  for (let k = 0; k < 2; k++) {
+    const o = (k ? uz : ux) * a,
+      d = k ? dz : dx,
+      r = k ? b.L : b.W;
     if (Math.abs(d) < 1e-6) {
       if (Math.abs(o) > r + 1e-4) return Infinity;
       continue;
@@ -352,7 +350,7 @@ export function crush(f: Frame, move: Float32Array, blow: Blow, before: Before =
         x = rest[c] + move[c] - rest[a] - move[a],
         y = rest[c + 1] + move[c + 1] - rest[a + 1] - move[a + 1],
         z = rest[c + 2] + move[c + 2] - rest[a + 2] - move[a + 2],
-        long = Math.hypot(x, y, z),
+        long = Math.sqrt(x * x + y * y + z * z),
         most = span[i] * LONGEST,
         least = span[i] * SHORTEST;
       if (long <= most && long >= least) continue;

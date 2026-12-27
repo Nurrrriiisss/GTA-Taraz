@@ -1,6 +1,5 @@
 import * as T from 'three';
 import { TARAZ_STREETLIGHTS, TARAZ_TREES } from './tarazMapData';
-import { partitionInstances } from './cityMeshes';
 
 // Halos around the street lamps, one mesh per district. The light they throw on the street,
 // on cars and on people comes from the baked map in render/land.ts.
@@ -33,7 +32,7 @@ export function lampLight(night: { value: number }) {
       m.identity().setPosition(x + Math.sin(angle) * 1.95, 6.38, z + Math.cos(angle) * 1.95)
     )
   );
-  return partitionInstances(lights);
+  return [lights];
 }
 export function shadeTrees(map: T.Texture) {
   const geo = new T.PlaneGeometry(1, 1);
@@ -44,7 +43,7 @@ export function shadeTrees(map: T.Texture) {
   TARAZ_TREES.forEach(([x, z], i) => {
     trees.setMatrixAt(i, m.makeScale(8 + (i % 3), 1, 6 + (i % 2)).setPosition(x + 0.85, 0.034, z - 0.7));
   });
-  return partitionInstances(trees);
+  return [trees];
 }
 // Soft contact at the base of the city blocks even on GPUs without a shadow map.
 export function lotShadows(lots: import('./tarazMapData').BuildingBlockSpec[]) {
@@ -79,5 +78,5 @@ export function lotShadows(lots: import('./tarazMapData').BuildingBlockSpec[]) {
         .setPosition(x + 0.67, 0.026, z - 0.46)
     )
   );
-  return partitionInstances(blocks);
+  return [blocks];
 }

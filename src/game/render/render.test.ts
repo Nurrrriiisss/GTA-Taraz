@@ -72,12 +72,11 @@ test('the snowy range stands in the south and closes on itself', () => {
   const { crest } = paintRange();
   assert.equal(crest.image.width, PANORAMA.columns);
 });
-test('building details stay in small batches that can be culled', () => {
+test('every house has a body, a roof and its details', () => {
   const lots = TARAZ_BUILDINGS.filter((b) => b.id.startsWith('osm_'));
   const { blocks, details } = residentialBlocks(lots);
   const count = (list: typeof blocks) => list.reduce((n, m) => n + m.count, 0);
   assert.equal(count(blocks), lots.length * 2);
   assert.ok(count(details) > 5000);
-  for (const m of [...blocks, ...details]) assert.ok(m.boundingSphere!.radius < 260);
-  assert.ok(Math.max(...details.map((m) => m.count)) < 1500);
+  for (const m of [...blocks, ...details]) assert.ok(m.castShadow && m.receiveShadow);
 });

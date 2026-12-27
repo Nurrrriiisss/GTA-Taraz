@@ -50,7 +50,9 @@ const CARS = 176,
   /** Room for one car, in vertices and corners. */
   ROOM = { fine: [15000, 51000], plain: [5200, 16500], piece: [1700, 5400] } as const;
 /** Metres up to which a damaged car keeps its fine model. */
-const NEARBY = 58;
+const NEARBY = 58,
+  /** Milliseconds in a frame for bending metal. The car of the player never waits. */
+  SPEND = 1.5;
 
 interface Slot {
   geometry: number;
@@ -354,15 +356,19 @@ export class FleetView {
         w.e.slot = null;
       }
     }
+    // A pile-up bends many cars at once. The nearest are done first, the others a frame or two later.
+    const start = performance.now();
     for (const w of want) {
+      const late = performance.now() - start > SPEND && w.far > -500;
       let s = w.e.slot;
       if (!s) {
+        if (late) continue;
         s = this.slots.find((q) => !q.owner && q.fine === w.fine) ?? null;
         if (!s) continue;
         this.fill(s, w.v.id, w.e.spec);
         w.e.slot = s;
       }
-      this.follow(s, w.v.damage, dt);
+      this.follow(s, w.v.damage, dt, late);
     }
   }
   private fill(s: Slot, owner: string, spec: VehicleHandlingSpec) {
@@ -376,7 +382,7 @@ export class FleetView {
     g.boundingSphere = sphereOf(spec);
     this.batch.setGeometryAt(s.geometry, g);
   }
-  private follow(s: Slot, d: Damage | undefined, dt: number) {
+  private follow(s: Slot, d: Damage | undefined, dt: number, late: boolean) {
     const work = s.work!,
       first = s.version < 0;
     if (!d) {
@@ -391,24 +397,25 @@ export class FleetView {
     const start = this.batch.getGeometryRangeAt(s.geometry)!.vertexStart,
       a = this.batch.geometry.attributes as Record<string, T.BufferAttribute>;
     let moved = work.moving;
-    if (d.version !== s.version) {
+    if (d.version !== s.version && !late) {
       s.version = d.version;
-      const span = work.follow(d, first);
-      if (span) {
+      if (work.follow(d, first)) {
         moved = true;
-        const { from, to } = span;
-        (a.normal.array as Int8Array).set(work.normal.subarray(from * 4, to * 4), (start + from) * 4);
-        (a.wear.array as Uint8Array).set(work.wear.subarray(from * 4, to * 4), (start + from) * 4);
-        for (const b of [a.normal, a.wear]) {
-          b.addUpdateRange((start + from) * 4, (to - from) * 4);
-          b.needsUpdate = true;
+        for (let r = 0; r < work.runs.length; r += 2) {
+          const from = work.runs[r],
+            to = work.runs[r + 1];
+          (a.normal.array as Int8Array).set(work.normal.subarray(from * 4, to * 4), (start + from) * 4);
+          (a.wear.array as Uint8Array).set(work.wear.subarray(from * 4, to * 4), (start + from) * 4);
+          a.normal.addUpdateRange((start + from) * 4, (to - from) * 4);
+          a.wear.addUpdateRange((start + from) * 4, (to - from) * 4);
         }
+        a.normal.needsUpdate = a.wear.needsUpdate = true;
       }
     }
     if (!moved) return;
-    const { from, to } = work.step(dt);
+    work.step(dt);
     work.show(a.position.array as Float32Array, start);
-    a.position.addUpdateRange((start + from) * 3, (to - from) * 3);
+    for (let r = 0; r < work.runs.length; r += 2) a.position.addUpdateRange((start + work.runs[r]) * 3, (work.runs[r + 1] - work.runs[r]) * 3);
     a.position.needsUpdate = true;
   }
   /** The triangles of the panes of one car, for the material one can look through. */

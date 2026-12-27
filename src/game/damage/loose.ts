@@ -174,14 +174,19 @@ function feet(o: Loose) {
   for (let i = 0; i < 8; i++) turn(o.q, i & 1 ? w : -w, i & 2 ? h : -h, i & 4 ? d : -d, _p[i]);
   return 8;
 }
-const _f = [0, 0, 0];
-function touchGround(o: Loose, first: boolean) {
+const _f = [0, 0, 0],
+  /** Height of the ground under every foot. It is looked up once in a frame. */
+  _floor = new Float32Array(8);
+function touchGround(o: Loose, first: boolean, look: boolean) {
   const n = feet(o);
+  if (look) for (let i = 0; i < n; i++) _floor[i] = groundAt(o.x + _p[i][0], o.z + _p[i][2]).y;
   let deep = 0;
   for (let i = 0; i < n; i++) {
-    const [rx, ry, rz] = _p[i],
-      floor = groundAt(o.x + rx, o.z + rz).y,
-      low = floor - (o.y + ry);
+    const p = _p[i],
+      rx = p[0],
+      ry = p[1],
+      rz = p[2],
+      low = _floor[i] - (o.y + ry);
     if (low < 0) continue;
     // From the side of a kerb it may only be lifted a little.
     deep = Math.max(deep, Math.min(low, 0.12));
@@ -330,7 +335,9 @@ export function stepLoose(sim: WorldSimState, dt: number) {
         l = Math.hypot(...q);
       o.q = [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
       let down = false;
-      for (let pass = 0; pass < 3; pass++) down = touchGround(o, pass === 0) || down;
+      // High up in the air there is nothing to touch.
+      if (o.y > 1.8 && o.vy > -20) continue;
+      for (let pass = 0; pass < 3; pass++) down = touchGround(o, pass === 0, pass === 0 && (i === 0 || o.y > 1.4)) || down;
       if (down) {
         const rub = Math.exp(-h * (o.wheel ? 0.35 : 2.6));
         o.wx *= rub;

@@ -1,7 +1,6 @@
 import { PART } from '../damage/anatomy';
 import { across, blend, breadth, reachOf, skinAt, type Frame } from '../damage/cage';
 import type { Damage, Dent } from '../damage/state';
-import { KIND } from './kit';
 import { SOFT, type Dense } from './dense';
 
 // From the list of blows to the shape of the metal. The cage says how far the structure has gone. On
@@ -12,7 +11,12 @@ const STEPS = 32;
 /** A blow with everything prepared that is asked for thousands of vertices. */
 interface Print {
   dent: Dent;
-  axes: Float32Array;
+  ux: number;
+  uy: number;
+  uz: number;
+  vx: number;
+  vy: number;
+  vz: number;
   from: number;
   to: number;
   /** Surface of the obstacle and of the sound body, along the blow. */
@@ -39,7 +43,8 @@ function printOf(f: Frame, d: Dent): Print {
     reach[i] = reachOf(d.shape, a) + d.shift;
     skin[i] = Number.isFinite(s) ? (last = s) : last;
   }
-  prints.set(d, (p = { dent: d, axes, from, to, reach, skin, above }));
+  const [ux, uy, uz, vx, vy, vz] = axes;
+  prints.set(d, (p = { dent: d, ux, uy, uz, vx, vy, vz, from, to, reach, skin, above }));
   return p;
 }
 const along = (list: Float32Array, k: number) => {
@@ -52,8 +57,8 @@ const wave = (x: number, y: number, z: number, s: number) =>
   Math.sin(x * 11.3 + s * 37 + 1.7 * Math.sin(z * 7.1 + s * 11)) * Math.cos(y * 13.7 - z * 9.2 + s * 23 + Math.sin(x * 5.3));
 
 const _q = new Float32Array(3);
-/** One vertex: its place after all blows, and how its paint looks now. */
-function place(q: Dense, i: number, move: Float32Array, list: readonly Print[], out: Float32Array, wear: Uint8Array) {
+/** One vertex: its place after the first `n` blows of the list, and how its paint looks now. */
+function place(q: Dense, i: number, move: Float32Array, list: readonly Print[], n: number, out: Float32Array, wear: Uint8Array) {
   const o = i * 3,
     x0 = q.rest[o],
     y0 = q.rest[o + 1],
@@ -79,13 +84,13 @@ function place(q: Dense, i: number, move: Float32Array, list: readonly Print[], 
       nz = q.out[o + 2],
       part = q.kit[i * 4 + 1],
       hood = part === PART.hood || part === PART.trunk;
-    for (const p of list) {
-      const d = p.dent,
-        [ux, uy, uz, vx, vy, vz] = p.axes,
-        b = x * vx + y * vy + z * vz,
+    for (let e = 0; e < n; e++) {
+      const p = list[e],
+        d = p.dent,
+        b = x * p.vx + y * p.vy + z * p.vz,
         off = Math.max(0, d.lo - b, b - d.hi);
       if (off > 0.3) continue;
-      const a = x * ux + y * uy + z * uz,
+      const a = x * p.ux + y * p.uy + z * p.uz,
         beside = Math.max(0, p.from - a, a - p.to);
       if (beside > 0.45) continue;
       const k = (a - p.from) / Math.max(1e-3, p.to - p.from),
@@ -142,7 +147,9 @@ function place(q: Dense, i: number, move: Float32Array, list: readonly Print[], 
   wear[i * 4 + 2] = crease * 255;
 }
 
-const SETTLE = 0.24;
+const SETTLE = 0.24,
+  /** Vertices between two stretches that are not worth a second transfer. */
+  GAP = 420;
 /** The shape of one damaged vehicle. */
 export class Bodywork {
   /** Where every vertex is going to stay, and where it was when the last blow came. */
@@ -153,8 +160,9 @@ export class Bodywork {
   private move: Float32Array;
   private known = new WeakSet<Dent>();
   private dirty: Uint8Array;
-  /** Stretch of vertices that is moving now, and since when. */
-  private span = { from: 0, to: 0, age: SETTLE, over: 0 };
+  /** The stretches of vertices that are moving now, first and last in turn, and since when. */
+  readonly runs: number[] = [];
+  private span = { age: SETTLE, over: 0 };
   constructor(readonly dense: Dense) {
     const n = dense.count;
     this.goal = dense.rest.slice();
@@ -174,10 +182,10 @@ export class Bodywork {
     this.span.age = SETTLE;
   }
   /**
-   * Takes over what has happened to the car. Returns the stretch of vertices that changed, or null.
+   * Takes over what has happened to the car. Returns whether anything changed, see `runs`.
    * `at once` is for cars that come into view with old damage.
    */
-  follow(d: Damage, atOnce = false): { from: number; to: number } | null {
+  follow(d: Damage, atOnce = false): boolean {
     const q = this.dense,
       f = q.frame,
       nx = f.xs.length,
@@ -191,12 +199,13 @@ export class Bodywork {
     let any = false;
     for (let n = 0; n < f.count; n++) {
       const o = n * 3;
-      if (Math.abs(d.move[o] - this.move[o]) + Math.abs(d.move[o + 1] - this.move[o + 1]) + Math.abs(d.move[o + 2] - this.move[o + 2]) < 6e-4) continue;
+      if (Math.abs(d.move[o] - this.move[o]) + Math.abs(d.move[o + 1] - this.move[o + 1]) + Math.abs(d.move[o + 2] - this.move[o + 2]) < 1.5e-3) continue;
       mark(n);
       any = true;
     }
     this.move.set(d.move);
-    const list: Print[] = [];
+    const list = this.list;
+    list.length = 0;
     let flex = 0,
       depth = 0.02;
     for (const dent of d.dents) {
@@ -207,7 +216,7 @@ export class Bodywork {
       any = true;
       flex = Math.max(flex, dent.flex);
       depth = Math.max(depth, dent.depth);
-      const [ux, uy, uz, vx, vy, vz] = p.axes;
+      const { ux, uy, uz, vx, vy, vz } = p;
       for (let n = 0; n < f.count; n++) {
         const x = f.rest[n * 3] + d.move[n * 3],
           y = f.rest[n * 3 + 1] + d.move[n * 3 + 1],
@@ -219,16 +228,19 @@ export class Bodywork {
         if (behind < dent.zone + 0.5) mark(n);
       }
     }
-    if (!any) return null;
+    if (!any) return false;
     const { dirty, goal } = this;
     dirty.fill(0);
     // What still moves from the blow before goes on from where it is.
-    if (this.span.age < SETTLE) this.show(this.was);
-    else this.was.set(goal);
+    if (this.span.age < SETTLE) {
+      this.show(this.was);
+      for (let r = 0; r < this.runs.length; r += 2) dirty.fill(3, this.runs[r], this.runs[r + 1]);
+    } else this.was.set(goal);
     for (let c = 0; c < f.count; c++) {
-      if (!cells[c]) continue;
+      if (!cells[c] || q.cells[c] === q.cells[c + 1]) continue;
+      const n = this.closeTo(c, d.move);
       for (let i = q.cells[c]; i < q.cells[c + 1]; i++) {
-        place(q, i, d.move, list, goal, this.wear);
+        place(q, i, d.move, _close, n, goal, this.wear);
         dirty[i] = 1;
       }
     }
@@ -240,21 +252,50 @@ export class Bodywork {
         for (let k = 0; k < 3; k++) if (!dirty[q.index[t + k]]) dirty[q.index[t + k]] = 2;
       }
     }
-    let from = q.count,
-      to = 0;
+    const { runs } = this;
+    runs.length = 0;
     for (let i = 0; i < q.count; i++) {
       if (!dirty[i]) continue;
-      if (i < from) from = i;
-      to = i + 1;
-      this.shade(i);
+      if (dirty[i] < 3) this.shade(i);
+      const last = runs.length - 1;
+      // Small gaps are cheaper to send along than to leave out.
+      if (last > 0 && i - runs[last] < GAP) runs[last] = i + 1;
+      else runs.push(i, i + 1);
     }
-    const s = this.span;
-    if (s.age < SETTLE) {
-      from = Math.min(from, s.from);
-      to = Math.max(to, s.to);
+    this.span.age = atOnce ? SETTLE : 0;
+    this.span.over = Math.min(0.4, flex / depth);
+    return true;
+  }
+  private list: Print[] = [];
+  /** Puts together the blows that can have reached anything in a cell of the cage. */
+  private closeTo(c: number, move: Float32Array) {
+    const f = this.dense.frame,
+      row = f.xs.length,
+      far = c + row * f.ys.length + row + 1;
+    let n = 0;
+    if (far >= f.count) {
+      for (const p of this.list) _close[n++] = p;
+      return n;
     }
-    Object.assign(s, { from, to, age: atOnce ? SETTLE : 0, over: Math.min(0.4, flex / depth) });
-    return { from, to };
+    // Two opposite corners say where the cell is and how large.
+    const a = c * 3,
+      b = far * 3,
+      r = f.rest,
+      x = (r[a] + move[a] + r[b] + move[b]) / 2,
+      y = (r[a + 1] + move[a + 1] + r[b + 1] + move[b + 1]) / 2,
+      z = (r[a + 2] + move[a + 2] + r[b + 2] + move[b + 2]) / 2,
+      size = Math.hypot(r[a] - r[b], r[a + 1] - r[b + 1], r[a + 2] - r[b + 2]) / 2 + 0.2;
+    for (const p of this.list) {
+      const u = x * p.ux + y * p.uy + z * p.uz,
+        w = x * p.vx + y * p.vy + z * p.vz,
+        { lo, hi, dx, dy, dz, zone } = p.dent;
+      if (w + size < lo - 0.3 || w - size > hi + 0.3 || u + size < p.from - 0.45 || u - size > p.to + 0.45) continue;
+      // Whatever lies far behind the skin has not felt it.
+      const behind = ((r[a] + r[b]) * dx + (r[a + 1] + r[b + 1]) * dy + (r[a + 2] + r[b + 2]) * dz) / 2 - along(p.skin, (u - p.from) / Math.max(1e-3, p.to - p.from));
+      if (behind - size * 1.6 > zone) continue;
+      _close[n++] = p;
+    }
+    return n;
   }
   private shade(i: number) {
     const q = this.dense,
@@ -290,16 +331,16 @@ export class Bodywork {
   /** Lets the metal give way: most of it at once, a little too far, and back by what is elastic. */
   step(dt: number) {
     if (this.span.age < SETTLE) this.span.age = Math.min(SETTLE, this.span.age + dt);
-    return this.span;
   }
   /** Writes the places as they are at this moment. `to` begins at the vertex `offset`. */
   show(to: Float32Array, offset = 0) {
-    const { from, to: end, age, over } = this.span,
+    const { age, over } = this.span,
       rise = Math.min(1, age / 0.055),
       k = age >= SETTLE ? 1 : 0.5 + 0.5 * rise * (2 - rise) + over * Math.sin(Math.PI * Math.min(1, age / SETTLE)) * (1 - age / SETTLE);
-    const { was, goal } = this,
+    const { was, goal, runs } = this,
       o = offset * 3;
-    for (let i = from * 3; i < end * 3; i++) to[o + i] = was[i] + (goal[i] - was[i]) * k;
+    for (let r = 0; r < runs.length; r += 2)
+      for (let i = runs[r] * 3; i < runs[r + 1] * 3; i++) to[o + i] = was[i] + (goal[i] - was[i]) * k;
   }
   /** Everything as it is now, for a part that comes off. */
   at(i: number, out: { x: number; y: number; z: number }) {
@@ -310,4 +351,4 @@ export class Bodywork {
   }
 }
 let _cells = new Uint8Array(300);
-export const isMetal = (kind: number) => kind === KIND.paint || kind === KIND.trim;
+const _close: Print[] = [];

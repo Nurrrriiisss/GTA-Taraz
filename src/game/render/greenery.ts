@@ -1,6 +1,5 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { partitionInstances } from '../cityMeshes';
 import { withAir } from './atmosphere';
 import { lawnNear } from './land';
 
@@ -120,9 +119,13 @@ function leafyCrown(blobs: Blob[], cards: number, size: number, seed: number) {
 }
 function plainCrown(blobs: Blob[]) {
   const top = Math.max(...blobs.map((b) => b[1] + b[3] * b[4]));
-  const parts = blobs.map(([x, y, z, r, tall]) =>
-    new T.IcosahedronGeometry(r * 1.06, 1).scale(1, tall, 1).translate(x, y, z)
-  );
+  const parts = blobs.map(([x, y, z, r, tall]) => {
+    // Twenty faces fill less than a ball, so they are a little larger, and they are lit like a round one.
+    const g = new T.IcosahedronGeometry(r * 1.24, 0);
+    g.setAttribute('normal', g.attributes.position.clone());
+    g.normalizeNormals();
+    return g.scale(1, tall, 1).translate(x, y, z);
+  });
   const g = mergeGeometries(parts)!;
   parts.forEach((p) => p.dispose());
   const p = g.attributes.position,
@@ -131,7 +134,8 @@ function plainCrown(blobs: Blob[]) {
     const wobble = 0.93 + 0.12 * Math.sin(p.getX(i) * 9 + p.getY(i) * 7 + p.getZ(i) * 8);
     p.setXYZ(i, p.getX(i) * wobble, p.getY(i), p.getZ(i) * wobble);
     const v = 0.36 + 0.4 * (p.getY(i) / top);
-    colors.set([v, v, v * 0.92], i * 3);
+    // The mean colour of the leaves up close, so that nothing changes when a tree loses them.
+    colors.set([v * 0.33, v * 0.56, v * 0.56], i * 3);
   }
   g.setAttribute('color', new T.BufferAttribute(colors, 3));
   return g;
@@ -197,7 +201,7 @@ export function buildTrees(spots: readonly (readonly [number, number])[], bark: 
   };
   spots.forEach((_, i) => trunks.setMatrixAt(i, place(i)));
   trunks.castShadow = trunks.receiveShadow = true;
-  out.trunks = partitionInstances(trunks);
+  out.trunks = [trunks];
   for (const { list, near, far } of kinds)
     for (const [geometry, material, into] of [
       [near, leaves, out.near],
@@ -209,7 +213,7 @@ export function buildTrees(spots: readonly (readonly [number, number])[], bark: 
         mesh.setColorAt(at, tint.setHex(greens[i % greens.length]));
       });
       mesh.castShadow = mesh.receiveShadow = true;
-      into.push(...partitionInstances(mesh));
+      into.push(mesh);
     }
   return out;
 }

@@ -73,20 +73,75 @@ test('the distant city holds every house and tree once and files them under the 
   }
   assert.ok(districts.list.length <= 1024);
 });
+const everywhere = () => new T.Frustum(...Array.from({ length: 6 }, () => new T.Plane(new T.Vector3(0, 1, 0), 1e6)));
+/** Boxes of ten metres at these places along x. */
+const boxes = (places: number[], z = 20) => {
+  const m = new T.InstancedMesh(new T.BoxGeometry(10, 10, 10), new T.MeshBasicMaterial(), places.length);
+  places.forEach((x, i) => {
+    m.setMatrixAt(i, new T.Matrix4().setPosition(x, 5, z));
+    m.setColorAt(i, new T.Color(i / 10, 0, 0));
+  });
+  m.castShadow = true;
+  return m;
+};
+const placesOf = (m: T.InstancedMesh) =>
+  Array.from({ length: m.count }, (_, i) => Math.round(m.instanceMatrix.array[i * 16 + 12])).sort((a, b) => a - b);
 test('only districts within reach are drawn in full, and the far city knows which', () => {
   const districts = new Districts(),
-    house = (x: number) => {
-      const m = new T.Mesh(new T.BoxGeometry(10, 10, 10).translate(x, 5, 20));
-      m.userData.district = `${Math.floor(x / 256)},0`;
-      return m;
-    };
-  districts.add('solid', [house(20), house(1500)]);
-  const all = new T.Frustum(...Array.from({ length: 6 }, () => new T.Plane(new T.Vector3(0, 1, 0), 1e6)));
-  districts.update(new T.Vector3(0, 2, 0), all, TIERS.high, false);
-  assert.deepEqual(districts.list.map((d) => d.group.visible), [true, false]);
-  assert.deepEqual([...(districts.flags.image.data as Uint8Array).slice(0, 2)], [255, 0]);
+    street = new T.Mesh(new T.PlaneGeometry(20, 4).translate(1500, 0, 0));
+  street.userData.district = `${Math.floor(1500 / 256)},0`;
+  districts.add('solid', [boxes([1500, 20, 40]), street]);
+  districts.freeze();
+  const { seen, cast } = districts.stocks[0].stock;
+  districts.update(new T.Vector3(0, 2, 0), everywhere(), TIERS.high, false);
+  assert.deepEqual(placesOf(seen.mesh), [20, 40]);
+  // The colours come along with the right house.
+  assert.deepEqual(Array.from(seen.mesh.instanceColor!.array.slice(0, 6), (v) => Math.round(v * 10)), [1, 0, 0, 2, 0, 0]);
+  const flag = (x: number) => (districts.flags.image.data as Uint8Array)[districts.indexAt(x, 0)];
+  assert.deepEqual([flag(20), flag(1500)], [255, 0]);
+  // The wide shadow map sees another part of the city than the camera.
   const undo = districts.show(new T.Vector3(1500, 0, 0), 100);
-  assert.deepEqual(districts.list.map((d) => d.group.visible), [false, true]);
+  assert.deepEqual(placesOf(cast!.mesh), [1500]);
   undo();
-  assert.deepEqual(districts.list.map((d) => d.group.visible), [true, false]);
+  districts.casters(new T.Vector3(0, 0, 0), new T.Vector3(0.4, 0.8, 0.2).normalize(), 48);
+  assert.deepEqual(placesOf(cast!.mesh), [20, 40]);
+  districts.update(new T.Vector3(1480, 2, 0), everywhere(), TIERS.high, false);
+  assert.deepEqual(placesOf(seen.mesh), [1500]);
+  assert.deepEqual([flag(20), flag(1500)], [0, 255]);
+});
+test('the picture lists hold what is in front of the camera, and grow when they have to', () => {
+  const districts = new Districts(),
+    row = Array.from({ length: 200 }, (_, i) => -200 + i * 2);
+  districts.add('solid', [boxes(row, 60), boxes(row, -60)]);
+  districts.freeze();
+  assert.equal(districts.stocks.length, 2);
+  const camera = new T.PerspectiveCamera(50, 1.6, 0.2, 3000),
+    view = new T.Frustum();
+  camera.position.set(0, 3, 0);
+  camera.lookAt(0, 3, 60);
+  camera.updateMatrixWorld();
+  view.setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  districts.update(camera.position, view, TIERS.high, false);
+  const [ahead, behind] = districts.stocks.map(({ stock }) => stock.seen.mesh);
+  assert.ok(ahead.count > 40 && ahead.count < 120, `${ahead.count}`);
+  assert.equal(behind.count, 0);
+  assert.equal(behind.visible, false);
+  assert.ok(placesOf(ahead).includes(0));
+});
+test('every tree wears one dress at a time, and does not change back and forth at the border', () => {
+  const districts = new Districts();
+  for (const part of ['leafy', 'plain'] as const) districts.add(part, [boxes([0])]);
+  districts.freeze();
+  const worn = (x: number) => {
+    districts.update(new T.Vector3(x, 2, 20), everywhere(), TIERS.high, false);
+    const list = districts.stocks.filter((q) => q.stock.seen.count);
+    assert.equal(list.length, 1);
+    return list[0].part;
+  };
+  const { leaves } = TIERS.high;
+  assert.equal(worn(20), 'leafy');
+  assert.equal(worn(leaves * 1.03), 'leafy');
+  assert.equal(worn(leaves * 1.08), 'plain');
+  assert.equal(worn(leaves * 0.98), 'plain');
+  assert.equal(worn(leaves * 0.9), 'leafy');
 });

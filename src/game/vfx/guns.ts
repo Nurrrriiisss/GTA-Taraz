@@ -168,10 +168,13 @@ export class Guns {
     const k = size * (0.78 + Math.random() * 0.5),
       vx = carrier?.vx ?? 0,
       vz = carrier?.vz ?? 0;
-    if (far < 90) v.jet(MUZZLE, m.x, m.y, m.z, m, vx, 0, vz, k);
-    v.puff(MUZZLESTAR, m.x + m.dx * 0.1 * k, m.y + m.dy * 0.1 * k, m.z + m.dz * 0.1 * k, vx, 0, vz, k * 0.62);
-    v.puff(MUZZLEGLOW, m.x + m.dx * 0.12, m.y, m.z + m.dz * 0.12, vx, 0, vz, k, 1);
-    v.lamps.flash(v.now, m.x + m.dx * 0.35, m.y + 0.1, m.z + m.dz * 0.35, 9 + 4 * light, 34 * light, 20 * light, 8 * light, 0.05 + 0.03 * Math.random());
+    // The film lifts off as it burns out. Started a little inside the barrel, it stays on the muzzle.
+    const root = 0.055 * k;
+    if (far < 90) v.jet(MUZZLE, m.x - m.dx * root, m.y - m.dy * root, m.z - m.dz * root, m, vx, 0, vz, k);
+    v.puff(MUZZLESTAR, m.x + m.dx * root, m.y + m.dy * root, m.z + m.dz * root, vx, 0, vz, k * 0.62);
+    v.puff(MUZZLEGLOW, m.x + m.dx * root, m.y + m.dy * root, m.z + m.dz * root, vx, 0, vz, k, 1);
+    // Ahead of the muzzle, or it would bleach the hands and hardly reach the street.
+    v.lamps.flash(v.now, m.x + m.dx * 0.6, m.y + 0.15, m.z + m.dz * 0.6, 9 + 4 * light, 30 * light, 17 * light, 6.5 * light, 0.05 + 0.03 * Math.random());
     if (size > 1 || Math.random() < 0.3)
       for (let i = roll(3 * size * v.preset.density * v.near(far, 0.4)); i > 0; i--) {
         const f = 6 + Math.random() * 9;

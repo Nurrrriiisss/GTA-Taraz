@@ -1,6 +1,6 @@
 # Graphics of Taraz Explorer
 
-Third-person open world on Three.js and WebGL 2. Style: stylized low-poly models with physically based light, in the golden hour of the Silk Road. Everything is drawn by code. There are no texture downloads and no extra packages.
+Third-person open world on Three.js and WebGL 2. Style: stylized low-poly models with physically based light, in the golden hour of the Silk Road. Everything is drawn by code. There are no texture downloads and no extra packages. Fire, smoke, shots and their sounds have a page of their own: [EFFECTS.md](EFFECTS.md).
 
 ![Before on the left, after on the right](screenshots/graphics.jpg)
 
@@ -45,7 +45,7 @@ Hours, colours, light power, exposure and haze are one table in `src/game/render
 | --- | --- |
 | `stage.ts` | Lights, sky, shadows, reflections and the lens. The game moves things, sets the hour and calls `draw()` |
 | `palette.ts` | The five colours and the look of every hour |
-| `quality.ts`, `governor.ts` | Low, medium and high tiers, frame budget, and the control that holds 60 frames a second |
+| `quality.ts`, `governor.ts` | Low, medium, high and ultra tiers, frame budget, and the control that holds 60 frames a second |
 | `atmosphere.ts` | Rain, puddles, snow, lamp light, rim light and scattering on every lit material |
 | `bake.ts`, `surfaces.ts` | Relief maps painted at start, and the ground, streets, river and stone made of them |
 | `land.ts` | Map of paving, greenery, lamp light and roofs, painted once from the street data |
@@ -55,8 +55,8 @@ Hours, colours, light power, exposure and haze are one table in `src/game/render
 | `shadows.ts`, `mirror.ts` | Sun shadows in three rings, and the mirrored city |
 | `sky.ts`, `mountains.ts` | Clouds and their shade, sun, moon, stars, the snowy Alatau |
 | `fuse.ts` | Merges the parts of a car into one mesh |
-| `effects.ts` | Smoke, sparks, fire and the mission beacons |
-| `post.ts` | Contact shade, fog, bloom, depth of field, film curve, colour grade |
+| `effects.ts` | The mission beacons. Fire, smoke and sparks are in `../vfx`, see [EFFECTS.md](EFFECTS.md) |
+| `post.ts` | Contact shade, fog, the layer of fire and smoke, bent air, bloom, depth of field, film curve, colour grade |
 | `meter.ts` | Frame meter |
 
 `atmosphere.ts` extends the shader chunks of Three.js, so a new model gets rain, snow and lamp light without any setup. Rim light, scattering and the other traits are switched on by a define, listed at the top of the file. It relies on Three.js 0.187. Check it after an upgrade.
@@ -65,21 +65,23 @@ Hours, colours, light power, exposure and haze are one table in `src/game/render
 
 Target: 60 frames a second, 16.7 ms.
 
-| | Low | Medium | High |
-| --- | --- | --- | --- |
-| Shadow map near / far | off, painted shade | 1536 / 1024 | 2048 / 2048, soft |
-| Ambient occlusion, taps | off | 6 | 11 |
-| Fog steps | off, haze only | 7 | 14 |
-| Bloom | off | on | on |
-| Reflections | sky only | river | river, wet streets, floors |
-| Edge smoothing | filter | filter | 4× multisampling |
-| Full detail to | 230 m | 300 m | 400 m |
-| Simple city to | 1 100 m | 1 600 m | 2 400 m |
-| Balconies and chimneys to | 90 m | 150 m | 260 m |
-| Leafy trees to, then plain crowns | 45 m | 90 m | 150 m |
-| Grass tufts | 0 | 5 000 | 14 000 |
-| Full figures among the passers-by, up to | 6 within 11 m | 10 within 17 m | 14 within 24 m |
-| Pixels shaded, at most | 1.25 M | 1.75 M | 3.7 M |
+| | Low | Medium | High | Ultra |
+| --- | --- | --- | --- | --- |
+| Shadow map near / far | off, painted shade | 1536 / 1024 | 2048 / 2048, soft | 3072 / 2048, soft |
+| Ambient occlusion, taps | off | 6 | 11 | 16 |
+| Fog steps | off, haze only | 7 | 14 | 20 |
+| Bloom | off | on | on | on |
+| Reflections | sky only | river | river, wet streets, floors | the same, sharper, with fire and smoke |
+| Edge smoothing | filter | filter | 4× multisampling | 4× multisampling |
+| Full detail to | 230 m | 300 m | 400 m | 480 m |
+| Simple city to | 1 100 m | 1 600 m | 2 400 m | 2 800 m |
+| Balconies and chimneys to | 90 m | 150 m | 260 m | 320 m |
+| Leafy trees to, then plain crowns | 45 m | 90 m | 150 m | 200 m |
+| Grass tufts | 0 | 5 000 | 14 000 | 20 000 |
+| Full figures among the passers-by, up to | 6 within 11 m | 10 within 17 m | 14 within 24 m | 18 within 30 m |
+| Pixels shaded, at most | 1.25 M | 1.75 M | 3.7 M | 6.2 M |
+
+What the effects may cost at each level is listed in [EFFECTS.md](EFFECTS.md). Ultra is for strong graphics cards. «Авто» never picks it.
 
 - **Budget per frame:** 700 draw calls and 1.5 million triangles, shadows and reflections included.
 - **Batching.** A district is one draw call per material. People and cars are one skinned mesh per material. Everybody further away is two draw calls together: their poses come from a texture that is filmed at start. The train is 24 meshes.
@@ -88,7 +90,7 @@ Target: 60 frames a second, 16.7 ms.
 - **Cached.** The far shadow map, the cloud shade and the sky reflections are redrawn only when the light or the player has moved.
 - **Adaptive.** On «Авто», the game lowers the resolution in steps when it drops below 55 frames a second, then moves down one tier. A step that does not help is undone.
 - **No stutter.** Shaders compile in the background behind the loading screen.
-- **Settings.** Esc → Параметры → Графика. `?gfx=low`, `medium` or `high` forces a tier for one visit.
+- **Settings.** Esc → Параметры → Графика. `?gfx=low`, `medium`, `high` or `ultra` forces a tier for one visit.
 - **Frame meter.** Add `?stats` to the address. Values over budget turn red.
 
 ## Asset manifest
@@ -99,19 +101,19 @@ The game runs without any of these files. The GLBs in `Models` are snapshots for
 
 | File in `Models/Vehicles` | Triangles | Width × height × length |
 | --- | --- | --- |
-| silk_sedan.glb | 2 608 | 2.40 × 1.45 × 4.62 |
-| hatch_sport.glb | 2 640 | 2.36 × 1.48 × 4.27 |
-| tolebi_gt.glb | 2 744 | 2.45 × 1.32 × 4.70 |
-| silk_racer.glb | 2 732 | 2.54 × 1.19 × 4.80 |
-| taraz_taxi.glb | 2 836 | 2.36 × 1.65 × 4.47 |
-| patrol_cruiser.glb | 2 668 | 2.43 × 1.69 × 4.72 |
-| steppe_suv.glb | 2 908 | 2.61 × 1.92 × 4.99 |
-| steppe_pickup.glb | 2 796 | 2.61 × 1.85 × 5.07 |
-| marshrutka_van.glb | 2 574 | 2.56 × 2.12 × 4.97 |
-| bazaar_delivery.glb | 2 552 | 2.65 × 2.25 × 5.22 |
-| taraz_ambulance.glb | 2 608 | 2.61 × 2.39 × 5.22 |
-| city_bus.glb | 2 876 | 2.91 × 3.24 × 9.92 |
-| steppe_bike.glb, city_bmx.glb | 1 192, 1 040 | two wheels |
+| silk_sedan.glb | 2 629 | 2.40 × 1.45 × 4.64 |
+| hatch_sport.glb | 2 682 | 2.36 × 1.48 × 4.29 |
+| tolebi_gt.glb | 2 762 | 2.45 × 1.32 × 4.71 |
+| silk_racer.glb | 2 750 | 2.54 × 1.19 × 4.81 |
+| taraz_taxi.glb | 2 857 | 2.36 × 1.65 × 4.49 |
+| patrol_cruiser.glb | 2 710 | 2.43 × 1.69 × 4.74 |
+| steppe_suv.glb | 2 926 | 2.61 × 1.92 × 4.99 |
+| steppe_pickup.glb | 2 817 | 2.61 × 1.85 × 5.09 |
+| marshrutka_van.glb | 2 595 | 2.56 × 2.12 × 4.99 |
+| bazaar_delivery.glb | 2 573 | 2.65 × 2.25 × 5.24 |
+| taraz_ambulance.glb | 2 629 | 2.61 × 2.39 × 5.24 |
+| city_bus.glb | 2 897 | 2.91 × 3.24 × 9.94 |
+| steppe_bike.glb, city_bmx.glb | 1 213, 1 040 | two wheels |
 
 **People.** Pivot on the ground between the feet, 1.82 to 1.84 m tall. Budget 4 000 triangles and 3 materials. One mesh on 23 joints with smooth weights. The files bring four loops along: idle, walk, jog and sprint. All movement in the game is described in [MOTION.md](MOTION.md).
 
@@ -126,7 +128,7 @@ The game runs without any of these files. The GLBs in `Models` are snapshots for
 
 **The express.** Built in `src/game/express.ts`: a locomotive and four sleeping cars of 18.5 m, 24 meshes, under 60 000 triangles. The windows show compartments with seats, curtains and passengers, drawn in the shader.
 
-**Drawn at start**
+**Drawn at start, and the sprite sheets**
 
 | Asset | Size | Repeats every |
 | --- | --- | --- |
@@ -136,6 +138,7 @@ The game runs without any of these files. The GLBs in `Models` are snapshots for
 | Mountain panorama | 2048 × 208 px | once around the horizon |
 | Noise: two smooth fields, caustics, clouds | 256 to 1024 px, by tier | 32 to 64 cells |
 | Leaf cluster | 256 × 256 px | one card |
+| Films of fire, smoke, flames and muzzle flashes, and marks of bullets and burns (two WebP files, 530 KB) | 2560 × 2048 px, half on low and medium | 32 pictures a film |
 | Elm crown / poplar crown | 176 / 140 triangles near | pivot at the trunk base |
 | Balcony | 84 triangles | pivot at the wall, on the slab |
 

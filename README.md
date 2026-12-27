@@ -3,7 +3,7 @@
 
 ![Weapons, crew wars, shops, bikes, parachute and weather](screenshots/features.jpg)
 
-[Русская версия](README-RU.md) · [How the map matches the real city](MAP.md) · [Graphics and art direction](ART.md) · [How people move](MOTION.md)
+[Русская версия](README-RU.md) · [How the map matches the real city](MAP.md) · [Graphics and art direction](ART.md) · [How people move](MOTION.md) · [Fire, smoke and shots](EFFECTS.md)
 
 ## Play
 
@@ -40,6 +40,12 @@ The game picks a quality tier for your GPU. If frames get slow it first draws fe
 | **Z** | Sit on a bench or on the ground |
 
 Nurislam has weight. He needs a moment to reach full speed and a few steps to stop from a sprint, and a high landing takes the breath out of him. He walks to the driver’s door, opens it and sits down. Any movement key calls that off. Above 20 km/h **F** throws him out of the car, and he rolls until he can get up. Friends ride along in their own seats, and the driver of a stolen car leaves by the other door. How it works and how to add movements is in [MOTION.md](MOTION.md).
+
+## Fire, smoke and shots
+
+![Explosion, fire in the river, burnout, backfire, muzzle flash, bullets on a car, spray in the rain, engine on fire](screenshots/effects.jpg)
+
+Explosions play in four stages, from the flash to a wreck that burns for twenty seconds and leaves the road black. Exhaust follows the revs, sports cars spit fire between gears, and a damaged engine steams, smokes and finally burns. Hold **W** and **Space** for a burnout. Bullets answer by material: sparks from metal, cracks in glass, splinters from wood, rings on water. Every sound comes from its place and echoes off the houses. The four levels **Low**, **Medium**, **High** and **Ultra** are under **Esc → Параметры → Графика**. How it works and how to add effects is in [EFFECTS.md](EFFECTS.md).
 
 ## Drive Route 08
 

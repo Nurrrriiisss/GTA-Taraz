@@ -7,6 +7,8 @@ import { roll } from './budget';
 import { hoodOf } from './fires';
 import { dustOf, floorAt } from './ground';
 import {
+  BACKFIRE,
+  BACKSTAR,
   DIESEL,
   DROP,
   EXHAUST,
@@ -14,9 +16,10 @@ import {
   HOODSMOKE,
   HOTSPARK,
   JETSTREAM,
-  MUZZLE,
   NITRO,
+  NITROSTAR,
   OILSMOKE,
+  OILTRAIL,
   POWDER,
   ROADDUST,
   SPRAY,
@@ -210,7 +213,9 @@ export class Traffic {
         vz = car.vz * 0.97;
       // Blue where it leaves the metal, orange where it meets the air.
       v.puff({ ...FLASH, tint: [0.7, 1.9, 7.5], life: [0.05, 0.08], size: [0.12, 0.17] }, at.x - s * 0.05, at.y, at.z - c * 0.05, vx, 0, vz, k);
-      v.jet({ ...MUZZLE, heat: 0.95, life: [0.06, 0.1], size: [0.26, 0.36] }, at.x - s * 0.03, at.y, at.z - c * 0.03, { dx: -s, dy: 0.05, dz: -c }, vx, 0, vz, k * (0.8 + Math.random() * 0.5));
+      const size = k * (0.8 + Math.random() * 0.5);
+      v.jet(BACKFIRE, at.x - s * 0.01, at.y, at.z - c * 0.01, { dx: -s, dy: 0.05, dz: -c }, vx, 0, vz, size);
+      v.puff(BACKSTAR, at.x - s * 0.16, at.y + 0.02, at.z - c * 0.16, vx, 0, vz, size);
       for (let i = roll(4 * k * v.preset.density * v.near(far, 0.4)); i > 0; i--)
         v.spark(HOTSPARK, at.x, at.y, at.z, vx * 0.7 - s * (3 + Math.random() * 6) + (Math.random() - 0.5) * 2, 0.4 + Math.random() * 1.6, vz * 0.7 - c * (3 + Math.random() * 6) + (Math.random() - 0.5) * 2, floorAt(at.x, at.z).y, 0.9);
     }
@@ -224,6 +229,7 @@ export class Traffic {
       const at = this.outlet(car, p),
         k = 0.85 + Math.random() * 0.4;
       v.jet(NITRO, at.x - s * 0.02, at.y, at.z - c * 0.02, { dx: -s, dy: 0.03, dz: -c }, car.vx, 0, car.vz, k);
+      v.puff(NITROSTAR, at.x - s * 0.1, at.y, at.z - c * 0.1, car.vx, 0, car.vz, k);
       if (Math.random() < 0.3) v.puff({ ...FLASH, tint: [0.5, 1.4, 5], life: [0.04, 0.06], size: [0.13, 0.18] }, at.x, at.y, at.z, car.vx, 0, car.vz, k);
     }
     const p = this.outlet(car, { x: 0, y: pipes[0].y + 0.1, z: pipes[0].z - 0.5, r: 0 });
@@ -240,7 +246,8 @@ export class Traffic {
     const heavy = left <= 0.3,
       medium = !heavy && left <= 0.5,
       // Steam, then grey smoke, then oil on hot metal. Below 14 percent it burns, see fires.ts.
-      look = heavy ? OILSMOKE : medium ? HOODSMOKE : STEAM,
+      speed = Math.hypot(car.vx, car.vz),
+      look = heavy ? (speed > 9 ? OILTRAIL : OILSMOKE) : medium ? HOODSMOKE : STEAM,
       rate = heavy ? 15 : medium ? 12 : 8 * (0.45 + (0.72 - left) * 2.5),
       at = hoodOf(car),
       s = Math.sin(car.yaw),
@@ -252,7 +259,7 @@ export class Traffic {
         const side = (Math.random() - 0.5) * 0.9 * at.size,
           x = at.x + c * side,
           z = at.z - s * side;
-        v.puff(look, x, at.y, z, car.vx * 0.72, 0.5 + Math.random() * 0.8, car.vz * 0.72, at.size * (0.75 + 0.5 * Math.random()), (0.65 + 0.5 * Math.random()) * near);
+        v.puff(look, x, at.y, z, car.vx * 0.72, 0.5 + Math.random() * (0.8 + speed * 0.06), car.vz * 0.72, at.size * (0.7 + 0.6 * Math.random()), (0.65 + 0.5 * Math.random()) * near);
       }
     }
     if (!heavy) return;
@@ -349,7 +356,8 @@ export class Traffic {
           alpha *= Math.sqrt((rate * heavy) / dense);
           rate = dense / heavy;
         }
-        r.wheel[i] += dt * rate * heavy * near * v.budget.load * Math.max(0.5, v.preset.density);
+        // Ultra adds sharpness, not fog.
+        r.wheel[i] += dt * rate * heavy * near * v.budget.load * Math.max(0.5, Math.min(1, v.preset.density));
         // Rubber drags smoke along with the wheel. A spinning one throws it backwards.
         const back = spins ? -(2 + Math.random() * 3.2) * (along < -0.5 ? -1 : 1) : 0;
         let n = 0;
@@ -373,8 +381,9 @@ export class Traffic {
           );
         }
         // Drops off a wet tyre, clods off a loose road.
-        if (wet && speed > 7 && Math.random() < dt * speed * 0.9 * near * v.preset.density)
-          v.spark(DROP, x, y + 0.06, zz, car.vx * 0.55 + (Math.random() - 0.5) * 2, 1 + Math.random() * 2.4, car.vz * 0.55 + (Math.random() - 0.5) * 2, y, 0.9);
+        if (wet && speed > 7)
+          for (let n = roll(dt * speed * 1.9 * near * v.preset.density); n > 0; n--)
+            v.spark(DROP, x + (Math.random() - 0.5) * 0.16, y + 0.06, zz, car.vx * (0.35 + 0.4 * Math.random()) + (Math.random() - 0.5) * 2.4, 0.7 + Math.random() * 2.6, car.vz * (0.35 + 0.4 * Math.random()) + (Math.random() - 0.5) * 2.4, y, 0.8);
         else if (loose && (spins || slip > 3 || speed > 9) && Math.random() < dt * 14 * near * v.preset.density)
           v.crumbs(x, y + 0.05, zz, -s * 0.8, 0.8, -c * 0.8, 1, tint, 1.1, y);
       }

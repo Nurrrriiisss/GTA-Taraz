@@ -280,7 +280,7 @@ test('a shot flashes at the muzzle, lights the street, smokes and throws out bra
   for (const held of ['pistol', 'smg', 'rifle'] as const) {
     const s = shoot(held);
     assert.equal(s.of('MUZZLE').length, 1, held);
-    assert.ok(Math.hypot(s.of('MUZZLE')[0].x - spot.x, s.of('MUZZLE')[0].y - 1.5, s.of('MUZZLE')[0].z - spot.z - 0.7) < 1e-9);
+    assert.ok(Math.hypot(s.of('MUZZLE')[0].x - spot.x, s.of('MUZZLE')[0].y - 1.5, s.of('MUZZLE')[0].z - spot.z - 0.7) < 0.09);
     assert.ok(s.lamps[0].life >= 0.05 && s.lamps[0].life <= 0.08);
     assert.equal(s.count.kicks, 1);
     assert.equal(s.said[0], held);

@@ -1,7 +1,7 @@
 import type { VehicleState } from '../types';
 import { cabOf, onCar, profiles } from '../bodywork';
 import { vehicleSpec } from '../response';
-import { EMBER, FLAME, OILSMOKE, RUSHFLAME, SOOT } from './looks';
+import { EMBER, FLAME, OILSMOKE, OILTRAIL, RUSHFLAME, SOOT } from './looks';
 import type { VfxManager } from './manager';
 
 // Things that keep burning: wrecks, engines on fire, and what is left of a rocket. A fire that nobody
@@ -155,11 +155,11 @@ export class Fires {
       // On a moving car they ride along and lean backwards.
       v.puff(fast > 0.25 ? RUSHFLAME : FLAME, x + (Math.random() - 0.5) * wide * 2, y - 0.08, z + (Math.random() - 0.5) * wide * 2, vx * (0.75 + 0.23 * fast), 0.4, vz * (0.75 + 0.23 * fast), k, 1, floor);
     }
-    // At speed the same smoke is spread over a longer way.
-    f.smoke += dt * (7 + Math.min(20, speed * 1.1)) * many * Math.min(1.3, 0.3 + smoke);
+    // At speed the same smoke is spread over a longer way, and torn.
+    f.smoke += dt * (7 + Math.min(14, speed * 0.8)) * many * Math.min(1.3, 0.3 + smoke);
     while (f.smoke > 1) {
       f.smoke--;
-      v.puff(OILSMOKE, x + (Math.random() - 0.5) * wide, y + 0.35 * flame, z + (Math.random() - 0.5) * wide, vx * 0.55, 0.9, vz * 0.55, 0.5 + 0.65 * smoke, Math.min(1, 0.5 + smoke * 0.6), floor);
+      v.puff(fast > 0.9 ? OILTRAIL : OILSMOKE, x + (Math.random() - 0.5) * wide, y + 0.35 * flame, z + (Math.random() - 0.5) * wide, vx * (0.4 + 0.3 * Math.random()), 0.5 + Math.random() * (0.8 + 1.8 * fast), vz * (0.4 + 0.3 * Math.random()), (0.5 + 0.65 * smoke) * (0.75 + 0.6 * Math.random()), Math.min(1, 0.5 + smoke * 0.6), floor);
     }
     if (Math.random() < dt * 3.5 * flame) v.spark(EMBER, x, y + 0.3, z, vx * 0.5 + (Math.random() - 0.5), 1.4 + Math.random() * 2, vz * 0.5 + (Math.random() - 0.5), floor, 0.7);
     v.lamps.burn(v.now, x, y + 0.6, z, 11, 24 * flame, 9.8 * flame, 2.6 * flame, seed);

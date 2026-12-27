@@ -206,6 +206,8 @@ export const STEAM: Look = {
 };
 export const HOODSMOKE: Look = { ...STEAM, tint: [0.3, 0.3, 0.31], opacity: 0.5, life: [1.3, 2.5], size: [0.16, 1.15], lift: 1.9 };
 export const OILSMOKE: Look = { ...HOODSMOKE, tint: [0.055, 0.052, 0.05], opacity: 0.74, life: [1.6, 3], size: [0.2, 1.5], lift: 2.3, shades: true };
+/** The same torn to shreds behind a fast car. */
+export const OILTRAIL: Look = { ...OILSMOKE, opacity: 0.5, life: [1, 2.4], size: [0.2, 2.1], grow: 1.3, lift: 2.7, swirl: 0.55, fray: 0.65, fall: 0.12 };
 export const TYRESMOKE: Look = {
   film: 'smoke',
   from: 0.06,
@@ -238,17 +240,21 @@ export const ROADDUST: Look = {
 /** Fine drops that a tyre throws up from a wet road. */
 export const SPRAY: Look = {
   ...TYRESMOKE,
-  from: 0.2,
-  tint: [0.95, 0.99, 1.04],
-  opacity: 0.3,
-  life: [0.5, 1.1],
-  size: [0.16, 1.05],
-  drag: 1.5,
-  lift: -0.5,
+  from: 0.25,
+  tint: [0.84, 0.88, 0.94],
+  opacity: 0.17,
+  life: [0.4, 0.9],
+  size: [0.13, 0.78],
+  drag: 1.7,
+  lift: -0.6,
+  way: 'along',
+  stretch: 0.055,
+  spin: 0,
+  fray: 0.6,
   shades: false,
 };
 /** Water that a blast lifts out of the river. */
-export const COLUMN: Look = { ...SPRAY, tint: [0.78, 0.98, 1.12], opacity: 0.42, life: [1.1, 2.1], size: [0.4, 1.9], drag: 1.1, lift: -5, grow: 1.4, fall: 0.35 };
+export const COLUMN: Look = { ...SPRAY, way: 'spin', spin: 0.7, tint: [0.78, 0.98, 1.12], opacity: 0.42, life: [1.1, 2.1], size: [0.4, 1.9], drag: 1.1, lift: -5, grow: 1.4, fall: 0.35 };
 export const POWDER: Look = { ...ROADDUST, tint: [0.86, 0.89, 0.95], opacity: 0.4, lift: -0.15 };
 export const NITRO: Look = {
   film: 'jetSide',
@@ -284,6 +290,10 @@ export const MUZZLE: Look = {
   soft: 0.25,
 };
 export const MUZZLESTAR: Look = { ...MUZZLE, film: 'jetFront', way: 'spin' };
+/** Unburnt fuel in an exhaust pipe: seen from the side, and from behind, where the camera usually is. */
+export const BACKFIRE: Look = { ...MUZZLE, heat: 0.98, life: [0.06, 0.1], size: [0.3, 0.42] };
+export const BACKSTAR: Look = { ...BACKFIRE, film: 'jetFront', way: 'spin', size: [0.17, 0.25] };
+export const NITROSTAR: Look = { ...NITRO, film: 'jetFront', way: 'spin', size: [0.15, 0.2] };
 export const MUZZLEGLOW: Look = { ...FLASH, tint: [1.9, 0.95, 0.28], life: [0.034, 0.05], size: [0.3, 0.42] };
 export const GUNSMOKE: Look = {
   film: 'smoke',

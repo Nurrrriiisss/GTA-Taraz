@@ -40,9 +40,16 @@ const discs = [
   ['dostyk_house', 20.4, 0.012],
   ['kone_taraz', 10.6, 0.014],
 ].map(([id, r, y]) => ({ ...LANDMARKS.find((s) => s.id === id)!, r: r as number, y: y as number }));
+/** Parks and squares, with the rectangle around each of them. */
+const lawns = GROUNDS.map((ground) => {
+  const xs = ground.edge.map(([x]) => x),
+    zs = ground.edge.map(([, z]) => z);
+  return { ground, x0: Math.min(...xs), z0: Math.min(...zs), x1: Math.max(...xs), z1: Math.max(...zs) };
+});
 /** Height of a stunt ramp at a place, or 0. */
 export function rampAt(x: number, z: number) {
-  for (const r of TARAZ_STUNT_RAMPS) {
+  for (let i = 0; i < TARAZ_STUNT_RAMPS.length; i++) {
+    const r = TARAZ_STUNT_RAMPS[i];
     if (Math.abs(x - r.x) > r.length || Math.abs(z - r.z) > r.length) continue;
     const q = inside(x, z, r, r.width, r.length);
     if (q) return ((q.v + r.length / 2) / r.length) * r.height;
@@ -124,13 +131,16 @@ export function surfaceAt(x: number, z: number) {
   kind = 'stone';
   if (top > LAWN) return top;
   kind = 'grass';
-  for (const [cx, cz, w, d] of TARAZ_COURTYARDS)
-    if (Math.abs(x - cx) < w / 2 && Math.abs(z - cz) < d / 2) return LAWN;
-  for (const g of GROUNDS)
-    if (inGround(g, x, z)) {
-      if (g.kind !== 'park') kind = 'stone';
-      return LAWN;
-    }
+  for (let i = 0; i < TARAZ_COURTYARDS.length; i++) {
+    const yard = TARAZ_COURTYARDS[i];
+    if (Math.abs(x - yard[0]) < yard[2] / 2 && Math.abs(z - yard[1]) < yard[3] / 2) return LAWN;
+  }
+  for (let i = 0; i < lawns.length; i++) {
+    const { ground, x0, z0, x1, z1 } = lawns[i];
+    if (x < x0 || x > x1 || z < z0 || z > z1 || !inGround(ground, x, z)) continue;
+    if (ground.kind !== 'park') kind = 'stone';
+    return LAWN;
+  }
   kind = 'soil';
   return top;
 }

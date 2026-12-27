@@ -16,7 +16,7 @@ export interface Dense {
   hue: Uint8Array;
   kit: Uint8Array;
   spot: Uint16Array;
-  index: Uint32Array;
+  index: Uint16Array;
   /** Cell of the cage and place inside it. */
   cell: Uint16Array;
   share: Float32Array;
@@ -28,7 +28,9 @@ export interface Dense {
   out: Float32Array;
   /** Triangles around every vertex: first entry, and the list. */
   around: Uint32Array;
-  corners: Uint32Array;
+  corners: Uint16Array;
+  /** What belongs to each part that can come off: its vertices, and its triangles made of them. */
+  cuts: ({ list: number[]; index: number[] } | undefined)[];
 }
 /** Not at all, sheet metal, glass and lamps that only go along, things inside. */
 export const SOFT = { rigid: 0, metal: 1, stiff: 2, inside: 3 } as const;
@@ -164,8 +166,9 @@ export function* makeDense(id: VehicleArchetypeId, heap: Corners, coarse = 1): G
     hue: new Float32Array(n * 3),
     kit: new Uint8Array(n * 4),
     spot: new Float32Array(n * 2),
-    index: s.index.map((i) => place[i]),
+    index: new Uint32Array(0),
   };
+  const index = Uint16Array.from(s.index, (i) => place[i]);
   yield;
   const cell = new Uint16Array(n),
     share = new Float32Array(n * 3),
@@ -193,12 +196,11 @@ export function* makeDense(id: VehicleArchetypeId, heap: Corners, coarse = 1): G
             : SOFT.stiff;
   }
   yield;
-  const around = new Uint32Array(n + 1),
-    { index } = sorted;
+  const around = new Uint32Array(n + 1);
   for (const i of index) around[i + 1]++;
   for (let i = 0; i < n; i++) around[i + 1] += around[i];
   const fill = around.slice(),
-    corners = new Uint32Array(index.length);
+    corners = new Uint16Array(index.length);
   for (let t = 0; t < index.length; t++) corners[fill[index[t]]++] = (t / 3) | 0;
   yield;
   // Half of the surfaces are wound the other way round, so "outwards" has to be found out.
@@ -229,5 +231,18 @@ export function* makeDense(id: VehicleArchetypeId, heap: Corners, coarse = 1): G
     } else for (let k = 0; k < 3; k++) out[i * 3 + k] = out[o + k];
   }
   yield;
-  return { out, frame: f, count: n, rest: sorted.position, ...pack(sorted), kit: sorted.kit, index, cell, share, cells: first, soft, around, corners };
+  const cuts: Dense['cuts'] = [],
+    own = new Int32Array(n).fill(-1);
+  for (let t = 0; t < index.length; t += 3) {
+    const part = sorted.kit[index[t] * 4 + 1];
+    if (part === PART.body || part > PART.wheelRR || sorted.kit[index[t] * 4] === KIND.glass) continue;
+    const cut = (cuts[part] ??= { list: [], index: [] });
+    for (let k = 0; k < 3; k++) {
+      const i = index[t + k];
+      if (own[i] < 0) own[i] = cut.list.push(i) - 1;
+      cut.index.push(own[i]);
+    }
+  }
+  yield;
+  return { out, frame: f, count: n, rest: sorted.position, ...pack(sorted), kit: sorted.kit, index, cell, share, cells: first, soft, around, corners, cuts };
 }

@@ -173,6 +173,8 @@ export class Bodywork {
     this.dirty = new Uint8Array(n);
   }
   reset() {
+    this.job = null;
+    this.fresh = false;
     this.goal.set(this.dense.rest);
     this.was.set(this.dense.rest);
     this.normal.set(this.dense.normal);
@@ -181,17 +183,50 @@ export class Bodywork {
     this.known = new WeakSet();
     this.span.age = SETTLE;
   }
-  /**
-   * Takes over what has happened to the car. Returns whether anything changed, see `runs`.
-   * `at once` is for cars that come into view with old damage.
-   */
+  private job: Generator<void, boolean> | null = null;
+  /** A blow is being worked on. Until it is done the shape that is shown must stay as it is. */
+  get busy() {
+    return !!this.job;
+  }
+  /** Takes note of what has happened to the car. The work itself is done by `go`. */
+  begin(d: Damage, atOnce = false) {
+    this.job = this.bend(d, atOnce);
+  }
+  /** Works on it until the clock says stop. */
+  go(until = Infinity) {
+    while (this.job) {
+      const r = this.job.next();
+      if (r.done) {
+        this.job = null;
+        this.fresh ||= r.value;
+      }
+      if (performance.now() >= until) break;
+    }
+  }
+  /** There is a new shape that nobody has taken over yet. */
+  get ready() {
+    return this.fresh;
+  }
+  /** True once after every new shape, see `runs`. */
+  take() {
+    const { fresh } = this;
+    this.fresh = false;
+    return fresh;
+  }
+  private fresh = false;
+  /** All of it now. `atOnce` is for cars that come into view with old damage. */
   follow(d: Damage, atOnce = false): boolean {
+    this.begin(d, atOnce);
+    this.go();
+    return this.take();
+  }
+  /** Hands back control after every cell of the cage. By then the simulation may be further on. */
+  private *bend(d: Damage, atOnce: boolean): Generator<void, boolean> {
     const q = this.dense,
       f = q.frame,
       nx = f.xs.length,
       row = nx * f.ys.length,
-      cells = _cells.length >= f.count ? _cells : (_cells = new Uint8Array(f.count));
-    cells.fill(0, 0, f.count);
+      cells = new Uint8Array(f.count);
     const mark = (n: number) => {
       // The node belongs to the cells before it as well.
       for (const c of [n, n - 1, n - nx, n - nx - 1, n - row, n - row - 1, n - row - nx, n - row - nx - 1]) if (c >= 0) cells[c] = 1;
@@ -238,11 +273,12 @@ export class Bodywork {
     } else this.was.set(goal);
     for (let c = 0; c < f.count; c++) {
       if (!cells[c] || q.cells[c] === q.cells[c + 1]) continue;
-      const n = this.closeTo(c, d.move);
+      const n = this.closeTo(c, this.move);
       for (let i = q.cells[c]; i < q.cells[c + 1]; i++) {
-        place(q, i, d.move, _close, n, goal, this.wear);
+        place(q, i, this.move, _close, n, goal, this.wear);
         dirty[i] = 1;
       }
+      yield;
     }
     // The light changes on the neighbours too.
     for (let i = 0; i < q.count; i++) {
@@ -252,11 +288,15 @@ export class Bodywork {
         for (let k = 0; k < 3; k++) if (!dirty[q.index[t + k]]) dirty[q.index[t + k]] = 2;
       }
     }
+    for (let i = 0, n = 0; i < q.count; i++) {
+      if (!dirty[i] || dirty[i] > 2) continue;
+      this.shade(i);
+      if (++n % 400 === 0) yield;
+    }
     const { runs } = this;
     runs.length = 0;
     for (let i = 0; i < q.count; i++) {
       if (!dirty[i]) continue;
-      if (dirty[i] < 3) this.shade(i);
       const last = runs.length - 1;
       // Small gaps are cheaper to send along than to leave out.
       if (last > 0 && i - runs[last] < GAP) runs[last] = i + 1;
@@ -362,5 +402,4 @@ export class Bodywork {
     return out;
   }
 }
-let _cells = new Uint8Array(300);
 const _close: Print[] = [];

@@ -51,17 +51,18 @@ const CARS = 176,
 export const ROOM = { fine: [13000, 41500], plain: [4700, 11700], piece: [800, 3000] } as const;
 /** Metres up to which a damaged car keeps its fine model. */
 const NEARBY = 58,
-  /** Milliseconds in a frame for bending metal. The car of the player never waits. */
-  SPEND = 1.5;
+  /** Milliseconds in a frame for bending metal, first the car of the player, then the nearest. */
+  SPEND = 2;
 
 interface Slot {
   geometry: number;
   fine: boolean;
   owner: string | null;
   work: Bodywork | null;
+  /** The state of the damage that it shows, or is on the way to. */
   version: number;
-  /** Metres from the camera, for who has to give way. */
-  far: number;
+  /** The old dents of a car that has just come near are not in it yet. */
+  fresh: boolean;
 }
 interface Entry {
   row: number;
@@ -69,6 +70,8 @@ interface Entry {
   kit: Kit;
   level: 0 | 1 | 2;
   slot: Slot | null;
+  /** The model that takes over as soon as all its dents are in it. */
+  next: Slot | null;
   alive: number;
   geometry: number;
 }
@@ -159,7 +162,7 @@ export class FleetView {
     nothing.boundingSphere = new T.Sphere(new T.Vector3(), 1);
     const reserve = ([v, i]: readonly [number, number]) => this.batch.addGeometry(nothing, v, i);
     for (let i = 0; i < FINE + PLAIN; i++)
-      this.slots.push({ geometry: reserve(i < FINE ? ROOM.fine : ROOM.plain), fine: i < FINE, owner: null, work: null, version: -1, far: 0 });
+      this.slots.push({ geometry: reserve(i < FINE ? ROOM.fine : ROOM.plain), fine: i < FINE, owner: null, work: null, version: -1, fresh: false });
     for (let i = 0; i < PIECES; i++) this.pieces.push({ geometry: reserve(ROOM.piece), owner: 0 });
     for (let i = 0; i < ROWS; i++) {
       const row = this.batch.addInstance(0);
@@ -191,10 +194,31 @@ export class FleetView {
   setQuality(q: CarQuality) {
     this.quality = q;
   }
-  /** Works out the models that can be bent ahead of time, a little in every frame. */
-  prepare() {
-    for (const s of [...Object.values(VEHICLE_SPECS), FLEET.tactical, FLEET.interceptor, FLEET.guard]) this.order(s, 'fine');
-    for (const s of [...Object.values(VEHICLE_SPECS), FLEET.tactical, FLEET.interceptor, FLEET.guard]) this.order(s, 'plain');
+  /**
+   * Works out the models that can be bent ahead of time, a little in every frame. With a crashed car
+   * the bending itself is practised too, so the first real crash finds everything translated.
+   */
+  prepare(sample?: VehicleState) {
+    const specs = [...Object.values(VEHICLE_SPECS), FLEET.tactical, FLEET.interceptor, FLEET.guard];
+    for (const s of specs) {
+      this.order(s, 'fine');
+      if (sample?.damage && vehicleSpec(sample) === s) this.chores.add(this.practise(s, sample.damage), () => {});
+    }
+    for (const s of specs) this.order(s, 'plain');
+  }
+  private *practise(spec: VehicleHandlingSpec, d: Damage): Generator<void, void> {
+    const work = new Bodywork(this.denseOf(spec, 'fine')),
+      to = new Int16Array(work.dense.count * 4);
+    for (let i = 0; i < 4; i++) {
+      work.reset();
+      work.begin(d);
+      while (work.busy) {
+        work.go(0);
+        yield;
+      }
+      work.show(to, 0);
+      yield;
+    }
   }
   private order(spec: VehicleHandlingSpec, kind: 'fine' | 'plain') {
     let m = this.models.get(spec.name);
@@ -298,13 +322,18 @@ export class FleetView {
     const row = this.rows.pop();
     if (row === undefined) return;
     const spec = vehicleSpec(v);
-    this.cars.set(v.id, { row, spec, kit: kitOf(spec), level: 2, slot: null, alive: round, geometry: -1 });
+    this.cars.set(v.id, { row, spec, kit: kitOf(spec), level: 2, slot: null, next: null, alive: round, geometry: -1 });
   }
   private leave(id: string, e: Entry) {
     this.batch.setVisibleAt(e.row, false);
     this.rows.push(e.row);
-    if (e.slot) this.free(e.slot);
+    this.clear(e);
     this.cars.delete(id);
+  }
+  private clear(e: Entry) {
+    if (e.slot) this.free(e.slot);
+    if (e.next) this.free(e.next);
+    e.slot = e.next = null;
   }
   private free(s: Slot) {
     if (s.work) {
@@ -332,10 +361,7 @@ export class FleetView {
       else if (open) far -= 200;
       const fine = mine || open || (hurt && far < (e.slot?.fine ? NEARBY * 1.15 : NEARBY));
       if ((fine || (hurt && far < this.quality.end)) && !(e.spec.twoWheels && !hurt)) want.push({ v, e, far, fine });
-      else if (e.slot) {
-        this.free(e.slot);
-        e.slot = null;
-      }
+      else this.clear(e);
     }
     want.sort((a, b) => a.far - b.far);
     let fine = 0,
@@ -345,30 +371,37 @@ export class FleetView {
       else {
         w.fine = false;
         if (plain >= Math.min(PLAIN, this.quality.plain)) {
-          if (w.e.slot) this.free(w.e.slot);
-          w.e.slot = null;
+          this.clear(w.e);
           continue;
         }
         plain++;
       }
-      if (w.e.slot && w.e.slot.fine !== w.fine) {
-        this.free(w.e.slot);
-        w.e.slot = null;
-      }
     }
-    // A pile-up bends many cars at once. The nearest are done first, the others a frame or two later.
-    const start = performance.now();
-    for (const w of want) {
-      const late = performance.now() - start > SPEND && w.far > -500;
-      let s = w.e.slot;
-      if (!s) {
-        if (late) continue;
-        s = this.slots.find((q) => !q.owner && q.fine === w.fine) ?? null;
-        if (!s) continue;
-        this.fill(s, w.v.id, w.e.spec);
-        w.e.slot = s;
+    // A pile-up bends many cars at once. The nearest are done first, the others some frames later.
+    const until = performance.now() + SPEND;
+    for (const { v, e, fine: kind } of want) {
+      if (e.next && e.next.fine !== kind) {
+        this.free(e.next);
+        e.next = null;
       }
-      this.follow(s, w.v.damage, dt, late);
+      if (!e.next && e.slot?.fine !== kind && performance.now() < until) {
+        let s = this.slots.find((q) => !q.owner && q.fine === kind);
+        if (!s && e.slot) {
+          // Two cars that want to change places must not wait for each other for ever.
+          this.free(e.slot);
+          e.slot = null;
+          s = this.slots.find((q) => !q.owner && q.fine === kind);
+        }
+        if (s) {
+          this.fill(s, v.id, e.spec);
+          e.next = s;
+        }
+      }
+      if (e.next && this.follow(e.next, v.damage, dt, until)) {
+        if (e.slot) this.free(e.slot);
+        e.slot = e.next;
+        e.next = null;
+      } else if (e.slot) this.follow(e.slot, v.damage, dt, until);
     }
   }
   private fill(s: Slot, owner: string, spec: VehicleHandlingSpec) {
@@ -382,7 +415,8 @@ export class FleetView {
     g.boundingSphere = sphereOf(spec);
     this.batch.setGeometryAt(s.geometry, g);
   }
-  private follow(s: Slot, d: Damage | undefined, dt: number, late: boolean) {
+  /** Brings a model up to date, as far as there is time. Returns whether it can be shown. */
+  private follow(s: Slot, d: Damage | undefined, dt: number, until: number): boolean {
     const work = s.work!,
       first = s.version < 0;
     if (!d) {
@@ -392,31 +426,37 @@ export class FleetView {
         this.batch.setGeometryAt(s.geometry, wrap(work.dense));
       }
       s.version = 0;
-      return;
+      return true;
+    }
+    if (!work.busy && !work.ready && d.version !== s.version && performance.now() < until) {
+      work.begin(d, first);
+      s.version = d.version;
+      s.fresh = first;
     }
     const start = this.batch.getGeometryRangeAt(s.geometry)!.vertexStart,
       a = this.batch.geometry.attributes as Record<string, T.BufferAttribute>;
-    let moved = work.moving;
-    if (d.version !== s.version && !late) {
-      s.version = d.version;
-      if (work.follow(d, first)) {
-        moved = true;
-        for (let r = 0; r < work.runs.length; r += 2) {
-          const from = work.runs[r],
-            to = work.runs[r + 1];
-          (a.normal.array as Int8Array).set(work.normal.subarray(from * 4, to * 4), (start + from) * 4);
-          (a.wear.array as Uint8Array).set(work.wear.subarray(from * 4, to * 4), (start + from) * 4);
-          a.normal.addUpdateRange((start + from) * 4, (to - from) * 4);
-          a.wear.addUpdateRange((start + from) * 4, (to - from) * 4);
-        }
-        a.normal.needsUpdate = a.wear.needsUpdate = true;
+    let moved = !work.busy && work.moving;
+    if (work.busy && performance.now() < until) work.go(until);
+    if (work.take()) {
+      moved = true;
+      for (let r = 0; r < work.runs.length; r += 2) {
+        const from = work.runs[r],
+          to = work.runs[r + 1];
+        (a.normal.array as Int8Array).set(work.normal.subarray(from * 4, to * 4), (start + from) * 4);
+        (a.wear.array as Uint8Array).set(work.wear.subarray(from * 4, to * 4), (start + from) * 4);
+        a.normal.addUpdateRange((start + from) * 4, (to - from) * 4);
+        a.wear.addUpdateRange((start + from) * 4, (to - from) * 4);
       }
+      a.normal.needsUpdate = a.wear.needsUpdate = true;
     }
-    if (!moved) return;
-    work.step(dt);
-    work.show(a.position.array as Int16Array, start);
-    for (let r = 0; r < work.runs.length; r += 2) a.position.addUpdateRange((start + work.runs[r]) * 4, (work.runs[r + 1] - work.runs[r]) * 4);
-    a.position.needsUpdate = true;
+    if (moved) {
+      work.step(dt);
+      work.show(a.position.array as Int16Array, start);
+      for (let r = 0; r < work.runs.length; r += 2) a.position.addUpdateRange((start + work.runs[r]) * 4, (work.runs[r + 1] - work.runs[r]) * 4);
+      a.position.needsUpdate = true;
+    }
+    if (!work.busy) s.fresh = false;
+    return !s.fresh && s.version >= 0;
   }
   /** The triangles of the panes of one car, for the material one can look through. */
   private cutPanes(s: Slot) {
@@ -504,7 +544,11 @@ export class FleetView {
     for (const o of sim.loose) {
       let p = this.loose.get(o.id);
       if (!p) {
-        p = this.pick(o) ?? undefined;
+        const own = this.modelOf(o);
+        // The blow that tore it off is still being worked into the metal. That takes some frames.
+        if (own?.busy && o.age < 0.2) continue;
+        own?.go();
+        p = this.pick(o, own) ?? undefined;
         if (!p) continue;
         this.loose.set(o.id, p);
       }
@@ -525,31 +569,19 @@ export class FleetView {
       this.loose.delete(id);
     }
   }
+  /** The bent model of the car that a part has come from. */
+  private modelOf(o: Loose): Bodywork | null {
+    const e = this.cars.get(o.car);
+    if (!e || e.spec !== vehicleSpec({ specId: o.spec, division: o.division })) return null;
+    return (e.next?.fine ? e.next : e.slot?.fine ? e.slot : null)?.work ?? null;
+  }
   /** Cuts the part out of the car as it is now, with all its dents. */
-  private pick(o: Loose): Piece | null {
+  private pick(o: Loose, work: Bodywork | null): Piece | null {
     const store = this.pieces.find((s) => !s.owner);
     if (!store || !this.rows.length) return null;
-    const spec = vehicleSpec({ specId: o.spec, division: o.division }),
-      e = this.cars.get(o.car),
-      work = e?.slot?.fine && e.spec === spec ? e.slot.work : null,
-      dense = work?.dense ?? this.denseOf(spec, 'fine'),
+    const dense = work?.dense ?? this.denseOf(vehicleSpec({ specId: o.spec, division: o.division }), 'fine'),
       from = work?.goal ?? dense.rest,
-      place = new Map<number, number>(),
-      index: number[] = [],
-      list: number[] = [];
-    for (let t = 0; t < dense.index.length; t += 3) {
-      const a = dense.index[t];
-      if (dense.kit[a * 4 + 1] !== o.part || dense.kit[a * 4] === KIND.glass) continue;
-      for (let k = 0; k < 3; k++) {
-        const i = dense.index[t + k];
-        let n = place.get(i);
-        if (n === undefined) {
-          place.set(i, (n = list.length));
-          list.push(i);
-        }
-        index.push(n);
-      }
-    }
+      { list, index } = dense.cuts[o.part] ?? { list: [], index: [] };
     if (!list.length || list.length > ROOM.piece[0] || index.length > ROOM.piece[1]) return null;
     const box = new T.Box3();
     for (const i of list) box.expandByPoint(_v.set(from[i * 3], from[i * 3 + 1], from[i * 3 + 2]));
@@ -581,7 +613,7 @@ export class FleetView {
     store.owner = o.id;
     const row = this.rows.pop()!,
       tint = _c.setHex(paintOf(o)),
-      burnt = !!e && this.wrecked(o.car);
+      burnt = this.wrecked(o.car);
     this.batch.setGeometryIdAt(row, store.geometry);
     this.batch.setVisibleAt(row, true);
     for (let k = 0; k < TEXELS; k++) this.cell(row, k, 0, 0, 0, 0);

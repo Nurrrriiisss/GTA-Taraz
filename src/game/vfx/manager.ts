@@ -205,8 +205,10 @@ export class VfxManager {
     const most = this.preset.reach * k;
     return Math.max(0, Math.min(1, ((most - far) / most) * 2.2));
   }
+  /** Nothing is heard while this is set. */
+  deaf = false;
   sound(name: string, x: number, y: number, z: number, gain = 1, pitch = 1) {
-    this.links.ear.play(name, x, y, z, gain, pitch);
+    if (!this.deaf) this.links.ear.play(name, x, y, z, gain, pitch);
   }
   /** The closest face of a house to a place, no further than `reach`. */
   wallNear(x: number, y: number, z: number, reach: number) {

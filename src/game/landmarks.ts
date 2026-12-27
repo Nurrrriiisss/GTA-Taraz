@@ -368,8 +368,10 @@ export const GROUNDS: Ground[] = [
 export function inGround(g: Ground, x: number, z: number) {
   let inside = false;
   for (let i = 0, j = g.edge.length - 1; i < g.edge.length; j = i++) {
-    const [ax, az] = g.edge[i],
-      [bx, bz] = g.edge[j];
+    const ax = g.edge[i][0],
+      az = g.edge[i][1],
+      bx = g.edge[j][0],
+      bz = g.edge[j][1];
     if (az > z !== bz > z && x < ((bx - ax) * (z - az)) / (bz - az) + ax) inside = !inside;
   }
   return inside;

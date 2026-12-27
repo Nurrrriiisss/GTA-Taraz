@@ -38,6 +38,7 @@ import {
   type Level,
   type Tier,
 } from './render/quality';
+import { Solids } from './render/solids';
 import { Stage } from './render/stage';
 import { Arrival } from './motion/arrival';
 import { ChaseCamera } from './motion/camera';
@@ -46,6 +47,7 @@ import { doorAt } from './motion/driving';
 import { PlayerMotion, WHEEL_TURNS } from './motion/player';
 import { FleetView, type CarScene } from './cars/fleetView';
 import { Chores } from './chores';
+import { rehearsal } from './rehearsal';
 import { dressBones } from './motion/skin';
 import { Crowd } from './crowd';
 import { TarazAudioEngine } from './audio';
@@ -127,9 +129,6 @@ function distPointToSegment2D(
 // Module-scope scratch math helpers (zero GC inside render loop)
 const _vecA = new THREE.Vector3();
 const _way = new THREE.Vector3();
-const _normal = new THREE.Vector3();
-const _place = new THREE.Matrix4();
-const _raycaster = new THREE.Raycaster();
 const _tmpColor = new THREE.Color();
 
 const LEVEL_NAMES: Record<Level, string> = { low: 'LOW', medium: 'MEDIUM', high: 'HIGH', ultra: 'ULTRA' },
@@ -382,10 +381,7 @@ export class TarazWorldEngine {
     this.lastTimeMs = performance.now();
   }
 
-  private raycastObstacles: THREE.Object3D[] = [];
-  private cameraSolids: { mesh: THREE.Object3D; bounds: THREE.Box3 }[] = [];
-  private cameraCandidates: THREE.Object3D[] = [];
-  private cameraHits: THREE.Intersection[] = [];
+  private readonly solids = new Solids();
 
   /** Fire, smoke, sparks, marks, debris, light and shaking. */
   private vfx!: VfxManager;
@@ -526,13 +522,12 @@ export class TarazWorldEngine {
     this.streetRaceMarker = city.race;
     this.scene.add(this.wake.root);
 
-    // Precompute world bounds once. Exact ray tests are reserved for meshes along the chase arm.
-    for (const root of [...city.obstacles, ...city.blocks]) {
+    // Walls that the camera must not pass, and where bullets leave their marks.
+    for (const root of [...city.obstacles, ...city.blocks])
       root.traverse((mesh) => {
-        if (mesh instanceof THREE.Mesh)
-          this.cameraSolids.push({ mesh, bounds: new THREE.Box3().setFromObject(mesh) });
+        if (mesh instanceof THREE.Mesh) this.solids.add(mesh);
       });
-    }
+    this.chores.add(this.solids.prepare(), () => {});
 
     // 6. Initialize Pure Sim State & Dynamic Actors
     this.sim = createInitialSimState(initialPhase);
@@ -580,7 +575,6 @@ export class TarazWorldEngine {
       ]),
       () => {}
     );
-    this.fleet.prepare();
     this.scene.add(this.fleet.root);
     this.syncVehicleRigs();
     this.syncPeople(1 / 60);
@@ -655,6 +649,7 @@ export class TarazWorldEngine {
     // Compilers work in the background while the loading screen stays up.
     this.ready = Promise.all([this.stage.warm(this.camera), this.vfx.load().catch(() => {})]).then(() => {
       if (this.disposed) return;
+      this.rehearse();
       this.drawScene();
       this.lastTimeMs = performance.now();
       this.scheduleNextFrame();
@@ -662,6 +657,24 @@ export class TarazWorldEngine {
     });
   }
 
+  /** A crash, some shots and a blast that nobody sees or hears, see rehearsal.ts. */
+  private rehearse(): void {
+    const { vfx, camera } = this,
+      way = camera.getWorldDirection(_vecA),
+      ahead = 13 / Math.max(0.3, Math.hypot(way.x, way.z)),
+      crashed: VehicleState[] = [];
+    vfx.deaf = true;
+    for (const world of rehearsal(camera.position.x + way.x * ahead, camera.position.z + way.z * ahead)) {
+      vfx.step(world, 1 / 60);
+      vfx.show(camera);
+      if (!crashed.length) crashed.push(world.vehicles[0]);
+    }
+    this.drawScene();
+    vfx.clear();
+    vfx.sim = this.sim;
+    vfx.deaf = false;
+    this.fleet.prepare(crashed[0]);
+  }
   /** Small things are left out where they would be less than two pixels high. */
   private within(o: THREE.Object3D, reach: number) {
     const { x, z } = this.camera.position;
@@ -1314,35 +1327,16 @@ export class TarazWorldEngine {
     if (d < 0.3) return null;
     way.divideScalar(d);
     const start = Math.max(0, d - 1.4);
-    _raycaster.set(_vecA.set(from.x, from.y, from.z).addScaledVector(way, start), way);
-    _raycaster.far = d - start + 1.1;
-    this.cameraCandidates.length = this.cameraHits.length = 0;
-    for (const { mesh, bounds } of this.cameraSolids)
-      if (_raycaster.ray.intersectsBox(bounds)) this.cameraCandidates.push(mesh);
-    _raycaster.intersectObjects(this.cameraCandidates, false, this.cameraHits);
-    const hit = this.cameraHits[0];
-    if (!hit?.face) return null;
-    const n = _normal.copy(hit.face.normal);
-    if (hit.object instanceof THREE.InstancedMesh && hit.instanceId !== undefined) {
-      hit.object.getMatrixAt(hit.instanceId, _place);
-      n.transformDirection(_place);
-    }
-    n.transformDirection(hit.object.matrixWorld);
+    const eye = _vecA.set(from.x, from.y, from.z).addScaledVector(way, start),
+      far = this.solids.cast(eye, way, d - start + 1.1);
+    if (far === Infinity) return null;
+    const n = this.solids.normal;
     if (n.dot(way) > 0) n.negate();
-    return { x: hit.point.x, y: hit.point.y, z: hit.point.z, nx: n.x, ny: n.y, nz: n.z };
+    eye.addScaledVector(way, far);
+    return { x: eye.x, y: eye.y, z: eye.z, nx: n.x, ny: n.y, nz: n.z };
   }
   /** How far the camera can go back before something solid is in the way. */
-  private wallAlong = (from: THREE.Vector3, direction: THREE.Vector3, length: number): number => {
-    _raycaster.set(from, direction);
-    _raycaster.far = length;
-    this.cameraCandidates.length = 0;
-    for (const { mesh, bounds } of this.cameraSolids)
-      if (bounds.distanceToPoint(from) < length && _raycaster.ray.intersectsBox(bounds)) this.cameraCandidates.push(mesh);
-    const hits = this.cameraHits;
-    hits.length = 0;
-    _raycaster.intersectObjects(this.cameraCandidates, false, hits);
-    return hits[0]?.distance ?? Infinity;
-  };
+  private wallAlong = (from: THREE.Vector3, way: THREE.Vector3, length: number): number => this.solids.cast(from, way, length);
   private snapCamera(): void {
     this.chase.snap();
     const car = getPlayerVehicle(this.sim);

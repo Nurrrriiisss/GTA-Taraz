@@ -303,7 +303,7 @@ function deliverCar(sim: WorldSimState, spec: VehicleArchetypeId): void {
   sim.vehicles.push(v);
 }
 
-export function createInitialSimState(startPhase: GamePhase = 'title'): WorldSimState {
+export function createInitialSimState(startPhase: GamePhase = 'title', aabbs?: AABB[]): WorldSimState {
   const startInCar = startPhase === 'playing';
   const vehicles: VehicleState[] = [
     // Nurislam's starting sedan parked cleanly along the station curb of Baluan Sholak Ave facing ENE
@@ -410,7 +410,7 @@ export function createInitialSimState(startPhase: GamePhase = 'title'): WorldSim
       greetTimer: 0,
       inVehicleId: startInCar ? 'player_sedan' : null,
     },
-    aabbs: buildCollisionAABBs(),
+    aabbs: aabbs ?? buildCollisionAABBs(),
     toastText: null,
     toastTimer: 0,
     pursuit: pursuitState(),

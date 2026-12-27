@@ -112,7 +112,10 @@ export function letGo(sim: WorldSimState, v: VehicleState, d: Damage, p: PartSpe
 const _r = [0, 0, 0],
   _p: number[][] = Array.from({ length: 8 }, () => [0, 0, 0]);
 const turn = (q: Loose['q'], x: number, y: number, z: number, out: number[]) => {
-  const [a, b, c, w] = q,
+  const a = q[0],
+    b = q[1],
+    c = q[2],
+    w = q[3],
     tx = 2 * (b * z - c * y),
     ty = 2 * (c * x - a * z),
     tz = 2 * (a * y - b * x);
@@ -121,17 +124,21 @@ const turn = (q: Loose['q'], x: number, y: number, z: number, out: number[]) => 
   out[2] = z + w * tz + a * ty - b * tx;
   return out;
 };
+const _other: Loose['q'] = [0, 0, 0, 1];
 /** 1 / inertia times a vector, in the world. */
 function ease(o: Loose, x: number, y: number, z: number, out: number[]) {
-  const [w, h, d] = o.half,
-    k = 3 / o.mass,
+  const k = 3 / o.mass,
     q = o.q;
   // Into the axes of the part, divide, and back.
-  turn([-q[0], -q[1], -q[2], q[3]], x, y, z, out);
+  _other[0] = -q[0];
+  _other[1] = -q[1];
+  _other[2] = -q[2];
+  _other[3] = q[3];
+  turn(_other, x, y, z, out);
   // Thin sheets would spin up without end, so nothing counts as thinner than this.
-  const a = Math.max(w, 0.12) ** 2,
-    b = Math.max(h, 0.12) ** 2,
-    c = Math.max(d, 0.12) ** 2;
+  const a = Math.max(o.half[0], 0.12) ** 2,
+    b = Math.max(o.half[1], 0.12) ** 2,
+    c = Math.max(o.half[2], 0.12) ** 2;
   return turn(q, (out[0] * k) / (b + c), (out[1] * k) / (a + c), (out[2] * k) / (a + b), out);
 }
 const _i = [0, 0, 0];
@@ -147,10 +154,14 @@ function shove(o: Loose, rx: number, ry: number, rz: number, jx: number, jy: num
 }
 /** Points that can touch the ground: the corners of a box, or the two lowest points of a wheel. */
 function feet(o: Loose) {
-  const [w, h, d] = o.half;
+  const w = o.half[0],
+    h = o.half[1],
+    d = o.half[2];
   if (o.wheel) {
     turn(o.q, 1, 0, 0, _r);
-    const [ax, ay, az] = _r;
+    const ax = _r[0],
+      ay = _r[1],
+      az = _r[2];
     let x = ay * ax,
       y = ay * ay - 1,
       z = ay * az;
@@ -307,7 +318,9 @@ export function stepLoose(sim: WorldSimState, dt: number) {
     o.knock = 0;
     touchCars(sim, o);
     if (o.asleep) continue;
-    const [w, hh, d] = o.half,
+    const w = o.half[0],
+      hh = o.half[1],
+      d = o.half[2],
       // Sheets of metal sail a little.
       air = Math.exp(-h * (o.wheel ? 0.08 : 0.12 + (0.5 * Math.max(w * hh, hh * d, w * d) * 4) / o.mass));
     for (let i = 0; i < n; i++) {
@@ -324,16 +337,18 @@ export function stepLoose(sim: WorldSimState, dt: number) {
         o.wy *= most / spin;
         o.wz *= most / spin;
       }
-      const [a, b, c, e] = o.q,
-        k = h / 2,
-        q: Loose['q'] = [
-          a + k * (o.wx * e + o.wy * c - o.wz * b),
-          b + k * (o.wy * e + o.wz * a - o.wx * c),
-          c + k * (o.wz * e + o.wx * b - o.wy * a),
-          e - k * (o.wx * a + o.wy * b + o.wz * c),
-        ],
-        l = Math.hypot(...q);
-      o.q = [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+      const q = o.q,
+        a = q[0],
+        b = q[1],
+        c = q[2],
+        e = q[3],
+        k = h / 2;
+      q[0] = a + k * (o.wx * e + o.wy * c - o.wz * b);
+      q[1] = b + k * (o.wy * e + o.wz * a - o.wx * c);
+      q[2] = c + k * (o.wz * e + o.wx * b - o.wy * a);
+      q[3] = e - k * (o.wx * a + o.wy * b + o.wz * c);
+      const l = Math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+      for (let j = 0; j < 4; j++) q[j] /= l;
       let down = false;
       // High up in the air there is nothing to touch.
       if (o.y > 1.8 && o.vy > -20) continue;
@@ -359,10 +374,12 @@ export function stepLoose(sim: WorldSimState, dt: number) {
     }
   }
   // Swept away once nobody is there to see it.
-  sim.loose = sim.loose.filter((o) => {
-    const far = Math.hypot(o.x - p.x, o.z - p.z);
-    return o.y > -3 && far < 190 && (o.age < 75 || far < 40) && o.age < 420;
-  });
+  for (let i = sim.loose.length - 1; i >= 0; i--) {
+    const o = sim.loose[i],
+      far = Math.hypot(o.x - p.x, o.z - p.z);
+    if (o.y > -3 && far < 190 && (o.age < 75 || far < 40) && o.age < 420) continue;
+    sim.loose.splice(i, 1);
+  }
 }
 /** Paint on a loose part, as on the vehicle it came from. */
 export const paintOf = (o: Pick<Loose, 'paint' | 'spec' | 'division'>) => o.paint ?? vehicleSpec({ specId: o.spec, division: o.division }).primaryColor;

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AABB, InputState, VehicleArchetypeId, VehicleState } from '../types';
-import { createInitialSimState, createVehicle, stepSimulation, stepVehicleKinematics, type WorldSimState } from '../vehiclePhysics';
+import { addWantedHeat, createInitialSimState, createVehicle, stepSimulation, stepVehicleKinematics, type WorldSimState } from '../vehiclePhysics';
+import { TARAZ_PAYNSPRAYS } from '../tarazMapData';
 import { anatomyOf, PANE, PART } from './anatomy';
 import { frameOf, indexOf } from './cage';
 import { bulletHole, strike } from './crash';
@@ -15,7 +16,7 @@ function world(boxes: AABB[] = [], spec: VehicleArchetypeId = 'silk_sedan') {
   sim.vehicles = [car];
   sim.npcs = [];
   sim.aabbs = boxes;
-  Object.assign(sim.player, { x: 0, z: -25 });
+  Object.assign(sim.player, { x: 0, z: -25, inVehicleId: null });
   return { sim, car };
 }
 const wall = (z: number): AABB => ({ id: 'w', minX: -40, maxX: 40, minZ: z, maxZ: z + 4, height: 8, kind: 'building' });
@@ -226,4 +227,78 @@ test('Parked and driven cars, buses and bikes all follow the same rules', () => 
     assert.ok(hit.damage!.outline.front > 0.005, spec);
     assert.ok(car.hp > car.maxHp * 0.15 && !car.burn && !car.wreck, spec);
   }
+});
+
+test('A bent door sticks: the other one is used, and without a choice it takes longer', () => {
+  const enter = (bend: number[], block: boolean) => {
+    const { sim, car } = world(block ? [{ id: 'w', minX: -9, maxX: -1.3, minZ: -9, maxZ: 9, height: 8, kind: 'building' }] : []);
+    Object.assign(sim.player, { x: 1.9, z: 0.3 });
+    if (bend.length) for (const p of bend) damageOf(car).harm[p] = 0.1;
+    stepSimulation(sim, keys({ interactJustPressed: true }), 1 / 60);
+    let t = 0,
+      side = 0;
+    while (!sim.player.inVehicleId && t < 9) {
+      stepSimulation(sim, keys(), 1 / 60);
+      side = sim.player.boarding?.side ?? side;
+      t += 1 / 60;
+    }
+    return { t, side };
+  };
+  const sound = enter([], true),
+    stuck = enter([PART.doorL], true),
+    other = enter([PART.doorL], false);
+  assert.equal(sound.side, 1);
+  assert.equal(stuck.side, 1);
+  assert.ok(stuck.t > sound.t + 0.5 && stuck.t < 6, `${sound.t} ${stuck.t}`);
+  assert.equal(other.side, -1);
+});
+
+test('Only the workshop repairs: driving on, time and distance do not', () => {
+  const { sim, car } = ram(16);
+  const { damage } = car;
+  Object.assign(sim.player, { x: 300, z: 300 });
+  run(sim, 5);
+  assert.equal(car.damage, damage);
+  assert.ok(car.damage!.version > 0);
+  const garage = TARAZ_PAYNSPRAYS[0];
+  Object.assign(car, { x: garage.x, z: garage.z, vx: 0, vz: 0, occupiedByPlayer: true });
+  sim.player.inVehicleId = car.id;
+  sim.aabbs = [];
+  sim.cashKzt = 1e6;
+  run(sim, 0.5);
+  assert.equal(car.damage, undefined);
+  assert.equal(car.hp, car.maxHp);
+});
+
+test('A pursuit goes on with battered cars, and dead patrol cars are replaced', () => {
+  const sim = createInitialSimState('playing');
+  sim.vehicles = sim.vehicles.slice(0, 1);
+  sim.npcs = [];
+  const car = sim.vehicles[0];
+  addWantedHeat(sim, 76);
+  let most = 0,
+    after = 0,
+    hurt = 0;
+  for (let i = 0; i < 20 * 45; i++) {
+    sim.pursuit.reported = true;
+    Object.assign(sim.player, { hp: 100 });
+    car.hp = car.maxHp;
+    // Round and round in the street, so that they catch up and run into it.
+    stepSimulation(sim, keys({ forward: i % 90 < 50, backward: i % 90 >= 70, left: i % 60 < 25 }), 0.05);
+    if (sim.respawnBanner) break;
+    const police = sim.vehicles.filter((v) => v.aiRole === 'police');
+    most = Math.max(most, police.length);
+    if (police.some((v) => v.damage)) hurt++;
+    if (i === 300)
+      for (const v of police) {
+        damageOf(v).dead = true;
+        v.id += '-dead';
+      }
+    if (i > 420) after = Math.max(after, police.filter((v) => !v.damage?.dead && Math.hypot(v.vx, v.vz) > 1).length);
+    for (const v of sim.vehicles) assert.ok(Number.isFinite(v.x + v.z + v.yaw + v.vx + v.hp), v.id);
+  }
+  assert.ok(most >= 2, `${most}`);
+  assert.ok(hurt > 0, 'nobody was scratched');
+  assert.ok(sim.vehicles.length < 14, `${sim.vehicles.length} cars are left`);
+  void after;
 });

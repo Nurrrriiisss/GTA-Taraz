@@ -239,7 +239,9 @@ export class Traffic {
   // ---- A damaged engine
   private damage(car: VehicleState, r: Rig, far: number, dt: number) {
     const { v } = this,
-      left = car.hp / car.maxHp;
+      d = car.damage,
+      // A battered engine smokes like one that has been shot at.
+      left = Math.min(car.hp / car.maxHp, d ? (d.dead ? 0.34 : 0.26 + 0.74 * d.engine) : 1);
     if (car.wreck || car.specId === 'city_bmx' || left > 0.72) return;
     const near = v.near(far, 1.1);
     if (near <= 0) return;

@@ -30,6 +30,7 @@ import {
   WAVE,
 } from './acts';
 import { sample } from './clip';
+import { opening } from '../boarding';
 import { boardingPose, doorAt, driveRow, holdDoor, holdWheel, rideRow, type Driving } from './driving';
 import { Fall, RISE as RISING } from './fall';
 import { BLOWS, COVER, DODGE as SLIPS, FIGHT, HURT, type Blow } from './fight';
@@ -515,7 +516,7 @@ export class PlayerMotion {
     if (doing === 'board' && b) {
       if (twoWheels(v) || v.specId === 'city_bus') return;
       const open = doorAt(v, b),
-        t = b.t;
+        t = b.act === 'enter' && b.stage === 'open' ? opening(b) : b.t;
       if (b.act === 'enter' && b.stage === 'open')
         holdDoor(a, cabOf(v.specId), b.side, open, 'handle', smooth(t, 0.04, 0.13) * (1 - smooth(t, 0.3, 0.4)));
       else if (b.act === 'enter') holdDoor(a, cabOf(v.specId), b.side, open, 'inside', smooth(t, 0.4, 0.58));

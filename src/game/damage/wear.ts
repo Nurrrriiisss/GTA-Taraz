@@ -80,7 +80,7 @@ function hinges(sim: WorldSimState, v: VehicleState, d: Damage, dt: number) {
       damp = 2.4;
     if (part === PART.hood) {
       // Hinged at the windscreen: the wind gets under it.
-      pull = -11 * Math.cos(h.angle) + wind * 0.034 * (0.25 + Math.sin(h.angle)) + Math.max(0, az) * 0.25 + jolt + 6 * Math.max(0, 0.12 - h.angle) * 10;
+      pull = -11 * Math.cos(h.angle) + wind * 0.075 * (0.25 + Math.sin(h.angle)) + Math.max(0, az) * 0.25 + jolt + 6 * Math.max(0, 0.12 - h.angle) * 10;
       most = 1.18;
     } else if (part === PART.trunk) {
       pull = -(h.angle - 0.26) * 26 - wind * 0.012 * Math.sin(h.angle) + (Math.abs(ax) + Math.abs(az)) * 0.4 + jolt;

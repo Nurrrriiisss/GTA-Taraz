@@ -32,7 +32,7 @@ function spin(v: VehicleState, lever: number, change: number) {
 /** A house or a wall. (x, z) is where they touch, (nx, nz) points away from it. */
 export function wallContact(sim: WorldSimState, v: VehicleState, box: Pick<AABB, 'height'>, outline: Contact['outline'], x: number, z: number, nx: number, nz: number, speed: number, along: number, dt: number) {
   if (speed <= 0.7 && Math.abs(along) < 2.5) return null;
-  const c: Contact = { nx, nz, x, y: v.y + 0.55, z, speed, slide: along, outline, lo: 0, hi: box.height },
+  const c: Contact = { nx, nz, x, y: v.y + 0.55, z, speed, slide: along, outline, lo: 0, hi: box.height, surface: 'stone' },
     r = strike(sim, v, c);
   drain(v, r);
   if (!r || r.grade < 2) scrape(sim, v, c, dt);
@@ -95,6 +95,7 @@ export function poleContact(sim: WorldSimState, v: VehicleState, box: AABB, r: n
     outline: roundOf(px, pz, r),
     lo: 0,
     hi: box.height,
+    surface: r > 0.2 ? ('wood' as const) : ('metal' as const),
   };
   if (vn < 0) {
     const at = fromCar(v, hit),
@@ -151,8 +152,8 @@ export function carContact(sim: WorldSimState, a: VehicleState, b: VehicleState,
     y = Math.max(a.y, b.y) + 0.55;
   const hullA = hullOf(a),
     hullB = hullOf(b),
-    ca = { nx: -nx, nz: -nz, x, y, z, speed, slide: along, outline: hullB, lo: b.y + B.sill * 0.8, hi: top(b, bz), yields: yb, share: kb / (ka + kb) },
-    cb = { nx, nz, x, y, z, speed, slide: along, outline: hullA, lo: a.y + A.sill * 0.8, hi: top(a, az), yields: ya, share: ka / (ka + kb) },
+    ca = { nx: -nx, nz: -nz, x, y, z, speed, slide: along, outline: hullB, lo: b.y + B.sill * 0.8, hi: top(b, bz), yields: yb, share: kb / (ka + kb), surface: 'metal' as const },
+    cb = { nx, nz, x, y, z, speed, slide: along, outline: hullA, lo: a.y + A.sill * 0.8, hi: top(a, az), yields: ya, share: ka / (ka + kb), surface: 'metal' as const },
     ra = strike(sim, a, ca),
     rb = strike(sim, b, cb);
   drain(a, ra);
@@ -186,7 +187,7 @@ export function roofContact(sim: WorldSimState, upper: VehicleState, lower: Vehi
       [U.W, U.axle + 0.4],
       [-U.W, U.axle + 0.4],
     ].map(([x, z]) => ({ x: upper.x + x * Math.cos(upper.yaw) + z * Math.sin(upper.yaw), z: upper.z - x * Math.sin(upper.yaw) + z * Math.cos(upper.yaw) }));
-  const r = strike(sim, lower, { nx: 0, ny: -1, nz: 0, x: upper.x, y: lower.y + vehicleSpec(lower).height, z: upper.z, speed, outline: foot, lo: 0, hi: 9, yields: 1 / m, share: 0.8 });
+  const r = strike(sim, lower, { nx: 0, ny: -1, nz: 0, x: upper.x, y: lower.y + vehicleSpec(lower).height, z: upper.z, speed, outline: foot, lo: 0, hi: 9, yields: 1 / m, share: 0.8, surface: 'metal' });
   drain(lower, r);
   return r;
 }

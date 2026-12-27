@@ -1,6 +1,6 @@
 import { MathUtils, Vector3 } from 'three';
 import { cabOf, type Cab, type placesOf } from '../bodywork';
-import { TIMES, timesOf, type Boarding } from '../boarding';
+import { opening, TIMES, timesOf, type Boarding } from '../boarding';
 import { VEHICLE_SPECS } from '../tarazMapData';
 import type { VehicleState } from '../types';
 import type { Actor } from './actor';
@@ -207,7 +207,7 @@ export function boardingPose(v: VehicleState, b: Boarding, out: Row): Row {
   const set = drivingSet(v),
     time = timesOf(v),
     left = b.side > 0;
-  if (b.act === 'enter') return sample(left ? set.enter : set.enterRight, b.stage === 'open' ? b.t : time.open + b.t, out);
+  if (b.act === 'enter') return sample(left ? set.enter : set.enterRight, b.stage === 'open' ? opening(b) : time.open + b.t, out);
   const c = left ? set.leave : set.leaveRight;
   // Bikes: the same way back.
   if (time === TIMES.bike) return sample(c, c.length * (1 - b.t / time.out), out);
@@ -216,7 +216,7 @@ export function boardingPose(v: VehicleState, b: Boarding, out: Row): Row {
 /** How far a door is open while somebody gets in or out, 0 to 1. */
 export function doorAt(v: VehicleState, b: Boarding): number {
   const time = timesOf(v);
-  if (b.act === 'enter') return b.stage === 'go' ? 0 : b.stage === 'open' ? smooth(b.t, 0.11, time.open + 0.03) : 1;
+  if (b.act === 'enter') return b.stage === 'go' ? 0 : b.stage === 'open' ? smooth(opening(b), 0.11, time.open + 0.03) : 1;
   return b.stage === 'out' ? smooth(b.t, 0.05, time.out * 0.42) : 1 - smooth(b.t, 0.04, time.shut * 0.92);
 }
 

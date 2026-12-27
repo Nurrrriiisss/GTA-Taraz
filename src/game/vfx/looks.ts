@@ -2,7 +2,7 @@ import type { Look } from './billows';
 import type { Streak } from './streaks';
 
 // Every kind of particle in the game, in one place. Sizes are radii in metres, colours are linear.
-type Tone = readonly [number, number, number];
+export type Tone = readonly [number, number, number];
 
 // ---- Blasts
 /** A billow of the fireball. The film cools it from yellow to dark red and leaves black smoke. */

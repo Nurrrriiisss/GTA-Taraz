@@ -2,6 +2,7 @@
 // sit down. Leaving works the other way round, and out of a fast car it is a fall.
 import { cabOf, fromCar, onCar } from './bodywork';
 import { clearReach } from './combat';
+import { doorOf } from './damage/state';
 import { headFor } from './footing';
 import { keysOf } from './resting';
 import { VEHICLE_SPECS } from './tarazMapData';
@@ -20,6 +21,8 @@ export interface Boarding {
   spent: number;
   /** Movement keys that were held when it began. Only new ones interrupt it. */
   held: string;
+  /** Seconds of pulling at a door that sticks. */
+  stuck?: number;
 }
 /** Seconds per stage. Enter: open, in. Leave: out (with the door), shut. */
 export const TIMES = {
@@ -31,7 +34,12 @@ export const timesOf = (v: { specId: VehicleState['specId'] }) =>
   v.specId === 'city_bus' ? TIMES.bus : VEHICLE_SPECS[v.specId].twoWheels ? TIMES.bike : TIMES.car;
 /** From this speed on nobody steps out of a car, they fall out of it. Metres per second. */
 export const BAIL_SPEED = 6;
-const GIVE_UP = 5;
+const GIVE_UP = 5,
+  /** Seconds that a bent door holds out, and the moment of the pull at which the hand has the handle. */
+  STUCK = 0.85,
+  GRIP = 0.14;
+/** How far the opening of the door has come, in the time that a sound one needs. */
+export const opening = (b: Pick<Boarding, 't' | 'stuck'>) => (b.stuck ? (b.t < GRIP ? b.t : Math.max(GRIP, b.t - b.stuck)) : b.t);
 
 /** Where one stands to open the door, in the space of the vehicle. */
 export function standPoint(v: VehicleState, side: 1 | -1): Point {
@@ -104,7 +112,10 @@ function reachable(sim: WorldSimState, v: VehicleState, side: 1 | -1) {
 
 /** Set off for the driver's door. The other door will do when that one is blocked. */
 export function startEntering(sim: WorldSimState, v: VehicleState, input: InputState) {
-  const side = doorSides(v).find((s) => reachable(sim, v, s));
+  // A door that sticks is only used when there is no better one.
+  const side = doorSides(v)
+    .filter((s) => reachable(sim, v, s))
+    .sort((a, b) => Number(doorOf(v, a) === 'stuck') - Number(doorOf(v, b) === 'stuck'))[0];
   if (!side) return false;
   sim.player.boarding = { car: v.id, act: 'enter', side, stage: 'go', t: 0, spent: 0, held: keysOf(input) };
   sim.player.isSitting = false;
@@ -167,6 +178,10 @@ export function stepBoarding(
     if (left < 0.22 && speed < 1.5) {
       b.stage = 'open';
       b.t = 0;
+      if (doorOf(v, b.side) === 'stuck') {
+        b.stuck = STUCK;
+        sim.events.push({ type: 'part_loose', x: at.x, y: 0.9, z: at.z, intensity: 1, car: v.id });
+      }
       if (v.aiRole === 'traffic') evict?.(v, b.side);
     } else {
       const next = route(v, here, spot),
@@ -181,7 +196,7 @@ export function stepBoarding(
   p.z += (at.z - p.z) * (1 - Math.exp(-18 * dt));
   p.vx = p.vz = 0;
   p.yaw = v.yaw;
-  if (b.stage === 'open' && b.t >= time.open) {
+  if (b.stage === 'open' && opening(b) >= time.open) {
     b.stage = 'in';
     b.t = 0;
   } else if (b.stage === 'in' && b.t >= time.in) {

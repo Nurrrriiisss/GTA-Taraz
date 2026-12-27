@@ -1,6 +1,6 @@
 import { fromCar, onCar } from '../bodywork';
 import { vehicleSpec } from '../response';
-import type { AABB, VehicleState } from '../types';
+import type { AABB, SimEvent, VehicleState } from '../types';
 import type { WorldSimState } from '../vehiclePhysics';
 import { anatomyOf, isPane, PART, PARTS, WHEELS, type Anatomy, type PartSpec } from './anatomy';
 import { across, breadth, crush, facing, frameOf, outlineOf, reachOf, shiftAt, touch, type Blow } from './cage';
@@ -33,6 +33,8 @@ export interface Contact {
   yields?: number;
   /** Share of the energy that this vehicle takes. */
   share?: number;
+  /** What the other side is made of. */
+  surface?: SimEvent['surface'];
 }
 /** Newton per metre of width at the first centimetre, and more for every metre further in. */
 const METAL = {
@@ -173,7 +175,7 @@ export function strike(sim: WorldSimState, v: VehicleState, c: Contact): Report 
     z = c.z;
   const report: Report = { energy, depth, flex, grade, jolt, give };
   if (grade > 0) {
-    sim.events.push({ type: 'crash', x, y, z, intensity: c.speed, nx: c.nx, ny: dy, nz: c.nz, car: v.id, depth, grade });
+    sim.events.push({ type: 'crash', x, y, z, intensity: c.speed, nx: c.nx, ny: dy, nz: c.nz, car: v.id, depth, grade, surface: c.surface });
     if (harmed) harmParts(sim, v, d, body, harmed, dent, jolt);
     breakGlass(sim, v, d, body, dent, jolt);
     hurtMachine(sim, v, d, body, dent, jolt);
@@ -236,13 +238,13 @@ function harmParts(sim: WorldSimState, v: VehicleState, d: Damage, body: Anatomy
 const HINGED = new Set<number>([PART.hood, PART.trunk, PART.doorL, PART.doorR, PART.bumperF, PART.bumperR]);
 /** A mount gives way: bumpers hang on one side, lids and doors are no longer locked, lamps are blind. */
 export function loosen(sim: WorldSimState, v: VehicleState, d: Damage, part: number, side: number) {
-  if (d.state[part]) return;
+  const p = anatomyOf(v.specId).parts.find((q) => q.id === part);
+  if (!p || d.state[part]) return;
   d.state[part] = 1;
   if (HINGED.has(part)) d.swing[part] = { angle: 0, speed: 0, side: side > 0 ? -1 : 1 };
   d.version++;
-  const p = anatomyOf(v.specId).parts.find((q) => q.id === part);
-  const at = p ? onCar(v, p.x, p.z) : v;
-  sim.events.push({ type: 'part_loose', x: at.x, y: v.y + (p?.y ?? 0.6), z: at.z, intensity: 1, car: v.id, part });
+  const at = onCar(v, p.x, p.z);
+  sim.events.push({ type: 'part_loose', x: at.x, y: v.y + p.y, z: at.z, intensity: 1, car: v.id, part });
 }
 /** The part leaves the vehicle and goes its own way. */
 export function tearOff(sim: WorldSimState, v: VehicleState, d: Damage, part: number, force: number) {
@@ -273,7 +275,11 @@ export function crackPane(sim: WorldSimState, v: VehicleState, d: Damage, id: nu
     pane.state = 2;
     const at = onCar(v, spec.x, spec.z);
     sim.events.push({ type: 'glass', x: at.x, y: v.y + spec.y, z: at.z, intensity: Math.hypot(v.vx, v.vz), car: v.id, part: id });
-  } else pane.state = 1;
+  } else {
+    pane.state = 1;
+    const at = onCar(v, x, z);
+    sim.events.push({ type: 'glass', x: at.x, y: v.y + y, z: at.z, intensity: -1, car: v.id, part: id });
+  }
   d.version++;
 }
 function breakGlass(sim: WorldSimState, v: VehicleState, d: Damage, body: Anatomy, dent: Dent, jolt: number) {
@@ -388,11 +394,16 @@ export function scrape(sim: WorldSimState, v: VehicleState, c: Contact, dt: numb
     body = anatomyOf(v.specId);
   sim.events.push({ type: 'scrape', x: c.x, y: Math.max(v.y + 0.35, Math.min(c.y, v.y + 0.9)), z: c.z, intensity: slide, nx: c.nx, nz: c.nz, car: v.id });
   if (body.bike) return;
-  d.scratched += slide * dt;
-  // Every metre and a half of sliding is written down once.
-  if (d.scratched < 1.5) return;
-  d.scratched = 0;
-  strikeLightly(sim, v, d, c);
+  // The first metre leaves a mark, and then ever longer stretches make it deeper.
+  const s = Math.sin(v.yaw),
+    q = Math.cos(v.yaw),
+    dx = c.nx * q - c.nz * s,
+    dz = c.nx * s + c.nz * q,
+    side = Math.abs(dz) > Math.abs(dx) ? (dz < 0 ? 0 : 1) : dx < 0 ? 2 : 3,
+    was = d.scratched[side],
+    now = (d.scratched[side] = was + slide * dt);
+  const level = (m: number) => (m < 1 ? 0 : 1 + Math.floor(Math.log2(m) / 1.6));
+  if (level(now) > level(was)) strikeLightly(sim, v, d, { ...c, slide: (c.slide! < 0 ? -1 : 1) * Math.min(14, 3 + level(now) * 2.6) });
 }
 function strikeLightly(sim: WorldSimState, v: VehicleState, d: Damage, c: Contact) {
   const s = Math.sin(v.yaw),

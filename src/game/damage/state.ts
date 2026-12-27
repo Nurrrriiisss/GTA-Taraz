@@ -76,8 +76,8 @@ export interface Damage {
   outline: { front: number; rear: number; left: number; right: number };
   /** Energy that went into the body, joules. */
   absorbed: number;
-  /** Marks of sliding along something, strongest so far. */
-  scratched: number;
+  /** Metres that each side has slid along something: nose, tail, left, right. */
+  scratched: [number, number, number, number];
   /** Told to the player already. */
   told: Set<string>;
 }
@@ -103,12 +103,20 @@ export function damageOf(v: VehicleState): Damage {
     dead: false,
     outline: { front: 0, rear: 0, left: 0, right: 0 },
     absorbed: 0,
-    scratched: 0,
+    scratched: [0, 0, 0, 0],
     told: new Set(),
   });
 }
 export const gone = (d: Damage | undefined, part: number) => !!d && part < PANE && d.state[part] === 2;
 export const paneOf = (d: Damage | undefined, id: number) => d?.panes.find((p) => p.id === id);
+/** A front door after a crash: bent into its frame it sticks, without its lock it swings, or it is gone. */
+export function doorOf(v: VehicleState, side: 1 | -1): 'sound' | 'stuck' | 'loose' | 'gone' {
+  const d = v.damage,
+    id = side > 0 ? PART.doorL : PART.doorR,
+    p = d && anatomyOf(v.specId).parts.find((q) => q.id === id);
+  if (!d || !p) return 'sound';
+  return d.state[id] === 2 ? 'gone' : d.state[id] === 1 ? 'loose' : d.harm[id] > p.loose * 0.5 ? 'stuck' : 'sound';
+}
 /** A vehicle leaves the workshop, or a new one takes its place. */
 export function restore(v: VehicleState) {
   v.damage = undefined;

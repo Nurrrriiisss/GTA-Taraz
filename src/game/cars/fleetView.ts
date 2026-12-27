@@ -183,6 +183,7 @@ export class FleetView {
     this.contact.frustumCulled = false;
     this.contact.instanceMatrix.setUsage(T.DynamicDrawUsage);
     this.root.name = 'Fleet';
+    this.root.matrixAutoUpdate = this.batch.matrixAutoUpdate = this.contact.matrixAutoUpdate = false;
     this.root.add(this.batch, this.contact, this.glass);
   }
   setQuality(q: CarQuality) {
@@ -271,7 +272,8 @@ export class FleetView {
       if (e.slot) this.count[e.slot.fine ? 'fine' : 'plain']++;
       if (v.id === scene.inside && e.slot?.fine && v.hp > 0) {
         panes = true;
-        this.glass.matrixWorld.copy(_m);
+        this.glass.matrix.copy(_m);
+        this.glass.matrixWorldNeedsUpdate = true;
         this.glass.material.row.value = e.row;
         if (this.glass.userData.slot !== e.slot || this.glass.userData.work !== e.slot.work) this.cutPanes(e.slot);
       }

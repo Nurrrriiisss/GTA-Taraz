@@ -25,6 +25,7 @@ import { Sheets } from './sheets';
 import { Skids } from './skids';
 import { Streaks, type Streak } from './streaks';
 import { Surroundings } from './surroundings';
+import { Crashes } from './crashes';
 import { Traffic } from './traffic';
 import { Wind } from './wind';
 
@@ -54,6 +55,7 @@ export class VfxManager {
   readonly shake = new Shake();
   readonly fires = new Fires(this);
   readonly traffic = new Traffic(this);
+  readonly crashes = new Crashes(this);
   readonly guns: Guns;
   readonly surroundings = new Surroundings(this);
   readonly sheets: Sheets;
@@ -246,7 +248,9 @@ export class VfxManager {
     this.snow = w.kind === 'snow' ? w.amount : 0;
     this.wet = w.kind === 'rain' ? w.amount : 0;
     this.wind.update(this.now, w);
+    this.crashes.fade(dt);
     for (const e of sim.events) this.happen(e);
+    this.crashes.update(sim, dt);
     this.fires.update(sim.vehicles, dt);
     this.traffic.update(sim, dt);
     this.guns.update(sim, dt);
@@ -309,6 +313,7 @@ export class VfxManager {
   /** Everything that is loud or bright, as the simulation reports it. */
   private happen(e: SimEvent) {
     const y = e.y ?? 0.9;
+    if (this.crashes.happen(e, this.sim)) return;
     switch (e.type) {
       case 'explosion':
         explode(this, e.x, e.y ?? 0.8, e.z, { size: e.size ?? 1, paint: e.paint });
@@ -323,7 +328,8 @@ export class VfxManager {
       case 'collision_heavy':
       case 'collision_light':
       case 'target_hit':
-        if (!e.melee) this.crash(e.x, y, e.z, e.intensity, e.type !== 'collision_light');
+        // The blow itself is reported apart, with the place where it landed.
+        if (!e.melee && !this.sim.events.some((q) => q.type === 'crash')) this.crash(e.x, y, e.z, e.intensity, e.type !== 'collision_light');
         break;
       case 'pedestrian_hit':
         this.dust(e.x, 0.5, e.z, 4, 1.1);
@@ -449,6 +455,7 @@ export class VfxManager {
     this.marks.clear();
     this.skids.clear();
     this.scrap.clear();
+    this.crashes.clear();
     this.lamps.clear();
     this.shake.clear();
     this.fires.clear();

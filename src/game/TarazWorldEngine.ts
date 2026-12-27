@@ -1205,6 +1205,9 @@ export class TarazWorldEngine {
     field.listen(eye.at.x, eye.at.y, eye.at.z, eye.ahead.x, eye.ahead.y, eye.ahead.z, this.walls, !!currentRoom(this.sim.player));
     const f = fires.nearest;
     field.fire(f.x, f.y, f.z, f.level);
+    const { grind, hiss } = this.vfx.crashes;
+    field.hold('grind', grind.x, grind.y, grind.z, grind.level * 0.75, grind.pitch, { near: 6, far: 70 });
+    field.hold('steam', hiss.x, hiss.y, hiss.z, hiss.level * 0.28, hiss.pitch, { near: 3, far: 32 });
   }
   private walls = 1;
   private wallsIn = 0;

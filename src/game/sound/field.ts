@@ -47,6 +47,16 @@ export const KINDS: Record<string, Kind> = {
   cloth: hit(0.45, 40),
   plop: hit(0.5, 50),
   whine: hit(0.4, 80),
+  bump: hit(0.8, 80),
+  crunch: { gain: 1.25, near: 5, far: 170, echo: 0.35, loose: 0.09, variants: 3 },
+  smash: { gain: 1.6, near: 7, far: 260, echo: 0.45, loose: 0.08, variants: 2 },
+  shatter: hit(0.85, 90),
+  crack: hit(0.6, 45),
+  creak: hit(0.6, 50),
+  slam: hit(0.65, 55),
+  snap: hit(0.55, 50),
+  burst: { gain: 1.1, near: 5, far: 150, echo: 0.4, loose: 0.06, variants: 2 },
+  leak: hit(0.4, 40),
   can: { gain: 0.3, near: 2, far: 18, echo: 0.04, loose: 0.02, variants: 2 },
   click: hand(0.5),
   magout: hand(0.55),
@@ -117,7 +127,7 @@ export class SoundField {
   private input: GainNode;
   private rooms = {} as Record<Place, GainNode>;
   private at = { x: 0, y: 0, z: 0 };
-  private flame: { source: AudioBufferSourceNode; gain: GainNode; pan: PannerNode } | null = null;
+  private loops = new Map<string, { source: AudioBufferSourceNode; gain: GainNode; pan: PannerNode; quiet: number }>();
   private last = new Map<string, { t: number; n: number }>();
   /** Most sounds at once. */
   limit = 24;
@@ -231,33 +241,39 @@ export class SoundField {
   }
   /** The nearest fire. Level 0 lets it go out. */
   fire(x: number, y: number, z: number, level: number) {
+    this.hold('crackle', x, y, z, level * 0.8, 1, { near: 3.5, far: 55 });
+  }
+  /** A sound that lasts, at one place: metal on stone, steam, fire. Level 0 lets it fade away. */
+  hold(name: string, x: number, y: number, z: number, level: number, pitch: number, k: { near: number; far: number }) {
     const { ctx } = this,
-      loud = level * 0.8 * loudness({ near: 3.5, far: 55 }, Math.hypot(x - this.at.x, y - this.at.y, z - this.at.z));
-    if (!this.flame) {
+      loud = level ? level * loudness(k, Math.hypot(x - this.at.x, y - this.at.y, z - this.at.z)) : 0;
+    let l = this.loops.get(name);
+    if (!l) {
       if (loud < 0.01 || ctx.state !== 'running') return;
       const source = ctx.createBufferSource(),
         gain = ctx.createGain(),
         pan = ctx.createPanner();
-      source.buffer = voiceOf('crackle')[0];
+      source.buffer = voiceOf(name)[0];
       source.loop = true;
       gain.gain.value = 0;
       pan.panningModel = 'equalpower';
       pan.rolloffFactor = 0;
       source.connect(gain).connect(pan).connect(this.input);
       source.start();
-      this.flame = { source, gain, pan };
+      this.loops.set(name, (l = { source, gain, pan, quiet: 0 }));
     }
-    if (loud > 0) this.place(this.flame.pan, x, y, z);
-    this.flame.gain.gain.setTargetAtTime(loud, ctx.currentTime, 0.12);
-    if (loud > 0) this.quiet = 0;
-    else if (++this.quiet > 240) {
-      this.flame.source.stop();
-      this.flame.pan.disconnect();
-      this.flame = null;
-      this.quiet = 0;
+    if (loud > 0) {
+      this.place(l.pan, x, y, z);
+      l.source.playbackRate.setTargetAtTime(pitch, ctx.currentTime, 0.05);
+    }
+    l.gain.gain.setTargetAtTime(loud, ctx.currentTime, name === 'grind' ? 0.035 : 0.12);
+    if (loud > 0) l.quiet = 0;
+    else if (++l.quiet > 240) {
+      l.source.stop();
+      l.pan.disconnect();
+      this.loops.delete(name);
     }
   }
-  private quiet = 0;
   private stop(v: Voice) {
     v.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.008);
     v.source.stop(this.ctx.currentTime + 0.05);
@@ -266,7 +282,7 @@ export class SoundField {
   /** A pause or another place: let everything fade away. */
   hush() {
     for (const v of [...this.voices]) this.stop(v);
-    this.flame?.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+    for (const l of this.loops.values()) l.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
   }
   get count() {
     return this.voices.length;

@@ -126,6 +126,31 @@ function blast(seed: number) {
 }
 const bells = (r: () => number, n: number, from: number, to: number) => Array.from({ length: n }, () => from * (to / from) ** r()).sort((a, b) => a - b);
 
+/** Metal that folds up: buckles that come thick and fast, then fewer and fewer. */
+function crumple(seed: number, long: number, buckles: number, spread: number, weight: number) {
+  const out = make(long),
+    r = dice(seed);
+  tone(out, 0, 135, 41, 0.03, 0.09 * weight, 1.5);
+  hiss(out, r, 0, 0.2, 5200, 420, 50, (t) => 1.4 * Math.exp(-t / (0.022 * weight)));
+  for (let i = 0; i < buckles; i++) {
+    const at = Math.min(long - 0.08, -Math.log(1 - r() * 0.985) * spread * 0.42),
+      loud = (0.25 + 0.9 * r() ** 2) * Math.exp(-at / (spread * 1.6)),
+      hz = 190 * (1 + r() * 5.5);
+    ring(out, r, at, [hz, hz * (1.5 + r()), hz * (2.6 + r() * 1.6), hz * (4.4 + r() * 2)], 0.012 + r() * 0.045, 0.5 * loud, 0.05);
+    hiss(out, r, at, 0.02, 6800, 1500, 300, (t) => 0.85 * loud * Math.exp(-t / (0.002 + r() * 0.004)));
+  }
+  // Tortured metal sings on for a moment.
+  let phase = 0;
+  const from = 520 + r() * 260;
+  for (let i = 0; i < out.length; i++) {
+    const t = i / RATE,
+      f = from * (1 + 0.24 * Math.sin(t * 21 + seed) + 0.1 * Math.sin(t * 67));
+    phase += f / RATE;
+    out[i] += 0.16 * weight * Math.sin(phase * 6.283 + 1.8 * Math.sin(phase * 6.283 * 1.51)) * Math.min(1, t / 0.03) * Math.exp(-t / (spread * 0.75));
+  }
+  return finish(out, 1.9);
+}
+
 /** One function per sound. The number picks a variation. */
 export const VOICES: Record<string, (seed: number) => Wave> = {
   ...Object.fromEntries(Object.entries(SHOTS).map(([k, s]) => [k, (seed: number) => shot(s, seed + k.length * 17)])),
@@ -300,6 +325,92 @@ export const VOICES: Record<string, (seed: number) => Wave> = {
     hiss(out, r, 0, 0.4, 13000, 11000, 3800, (t) => Math.min(1, t / 0.05) * Math.min(1, (0.4 - t) / 0.1) * (0.9 + 0.1 * Math.sin(t * 300)));
     return finish(out, 0, 0.5);
   },
+  // ---- Cars that crash
+  /** A knock: the panel gives and drums. */
+  bump(seed) {
+    const out = make(0.4),
+      r = dice(seed + 201);
+    tone(out, 0, 150 + r() * 40, 66, 0.02, 0.05, 1.2);
+    ring(out, r, 0.002, [178, 291, 466, 742, 1180], 0.045, 0.5, 0.08);
+    hiss(out, r, 0, 0.12, 3800, 700, 120, (t) => 0.9 * Math.exp(-t / 0.014));
+    return finish(out, 1.6, 0.85);
+  },
+  /** Sheet metal folds up: many small buckles, each with a ring of its own. */
+  crunch(seed) {
+    return crumple(seed + 211, 0.75, 34, 0.17, 1);
+  },
+  smash(seed) {
+    return crumple(seed + 221, 1.5, 74, 0.34, 1.7);
+  },
+  /** A whole pane bursts and rains down. */
+  shatter(seed) {
+    const out = make(1.5),
+      r = dice(seed + 231);
+    hiss(out, r, 0, 0.12, 13000, 6000, 1500, (t) => 1.6 * Math.exp(-t / 0.016));
+    tone(out, 0, 900, 420, 0.01, 0.02, 0.6);
+    for (let i = 0; i < 120; i++) {
+      const at = 0.02 + 1.15 * r() ** 1.9;
+      ring(out, r, at, [3100 + r() * 5200, 5200 + r() * 6000], 0.008 + r() * 0.03, 0.26 * (1.25 - at) * (0.3 + r()));
+    }
+    return finish(out, 1.2, 0.9);
+  },
+  /** Laminated glass: a sharp tick that runs on. */
+  crack(seed) {
+    const out = make(0.4),
+      r = dice(seed + 241);
+    for (let i = 0; i < 9; i++) {
+      const at = i ? 0.24 * r() ** 1.6 : 0;
+      hiss(out, r, at, 0.012, 12500, 5000, 2200, (t) => (i ? 0.6 * r() : 1.4) * Math.exp(-t / 0.0016));
+      ring(out, r, at, [2400 + r() * 2600, 6100 + r() * 2000], 0.007, i ? 0.25 : 0.5);
+    }
+    return finish(out, 1.3, 0.8);
+  },
+  /** Something no longer sits as it should. */
+  creak(seed) {
+    const out = make(0.55),
+      r = dice(seed + 251);
+    let at = 0;
+    for (let i = 0; i < 16; i++) {
+      at += 0.012 + r() * 0.026 * (1 + i * 0.07);
+      ring(out, r, at, [310 + i * 14, 830 + r() * 300, 1710 + r() * 700], 0.012 + r() * 0.02, 0.32 * (0.4 + r()));
+      hiss(out, r, at, 0.008, 5200, 2200, 600, (t) => 0.3 * Math.exp(-t / 0.002));
+    }
+    return finish(out, 1.4, 0.75);
+  },
+  /** A lid or a door falls shut. */
+  slam(seed) {
+    const out = make(0.42),
+      r = dice(seed + 261);
+    tone(out, 0, 190, 82, 0.016, 0.05, 1.1);
+    ring(out, r, 0.001, [226, 388, 611, 1240], 0.05, 0.55, 0.05);
+    hiss(out, r, 0, 0.07, 5200, 1100, 180, (t) => 0.9 * Math.exp(-t / 0.008));
+    ring(out, r, 0.045, [540, 1420], 0.03, 0.22);
+    return finish(out, 1.5, 0.85);
+  },
+  /** A small part breaks off. */
+  snap(seed) {
+    const out = make(0.3),
+      r = dice(seed + 271);
+    hiss(out, r, 0, 0.03, 9500, 2600, 700, (t) => 1.3 * Math.exp(-t / 0.0035));
+    ring(out, r, 0.001, [980, 2140, 3900], 0.014, 0.5, 0.08);
+    for (let i = 0; i < 5; i++) hiss(out, r, 0.03 + r() * 0.18, 0.01, 7000, 3000, 1200, (t) => 0.3 * Math.exp(-t / 0.002));
+    return finish(out, 1.3, 0.8);
+  },
+  /** A tyre gives up all its air at once. */
+  burst(seed) {
+    const out = make(0.8),
+      r = dice(seed + 281);
+    hiss(out, r, 0, 0.1, 7600, 600, 60, (t) => 1.7 * Math.exp(-t / 0.013));
+    tone(out, 0, 170, 52, 0.018, 0.06, 1.3);
+    hiss(out, r, 0.01, 0.7, 5200, 1800, 700, (t) => 0.3 * Math.exp(-t / 0.16));
+    return finish(out, 2, 0.95);
+  },
+  leak(seed) {
+    const out = make(1.1),
+      r = dice(seed + 291);
+    hiss(out, r, 0, 1.1, 9500, 6500, 2600, (t) => Math.min(1, t / 0.02) * Math.exp(-t / 0.42) * (0.85 + 0.15 * Math.sin(t * 160)));
+    return finish(out, 0, 0.6);
+  },
   // ---- Hands on a gun
   click(seed) {
     return ticks(seed, 0.08, [[0, 1]]);
@@ -448,6 +559,22 @@ export const LOOPS: Record<string, (seed: number) => Wave> = {
       ],
       0.05
     ),
+  /** Bodywork along a wall. */
+  grind: (seed) =>
+    sing(
+      seed + 301,
+      1.9,
+      [
+        [640, 0.012, 0.8],
+        [1130, 0.02, 0.9],
+        [1810, 0.011, 0.75],
+        [2950, 0.007, 0.6],
+        [4700, 0.004, 0.5],
+      ],
+      0.34
+    ),
+  /** Steam under pressure. */
+  steam: (seed) => sing(seed + 311, 1.6, [[5200, 0.0009, 1], [7600, 0.0008, 0.8], [3100, 0.001, 0.35]], 0.12),
 };
 /** Firings a second at which the two engine sounds were made. */
 export const IDLING = 30,

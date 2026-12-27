@@ -61,14 +61,16 @@ function stamp(channel: Channel, level: number) {
 function box(c: CanvasRenderingContext2D, x: number, z: number, w: number, d: number, yaw = 0) {
   const s = Math.sin(yaw),
     k = Math.cos(yaw);
+  // Half the width and half the depth, turned.
+  const wx = (w / 2) * k,
+    wz = (w / 2) * s,
+    dx = (d / 2) * s,
+    dz = (d / 2) * k;
   c.beginPath();
-  for (const [u, v] of [
-    [-w / 2, -d / 2],
-    [w / 2, -d / 2],
-    [w / 2, d / 2],
-    [-w / 2, d / 2],
-  ])
-    c.lineTo(x + u * k + v * s, z - u * s + v * k);
+  c.moveTo(x - wx - dx, z + wz - dz);
+  c.lineTo(x + wx - dx, z - wz - dz);
+  c.lineTo(x + wx + dx, z - wz + dz);
+  c.lineTo(x - wx + dx, z + wz + dz);
   c.fill();
 }
 function outline(c: CanvasRenderingContext2D, edge: readonly (readonly number[])[]) {

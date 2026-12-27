@@ -7,8 +7,9 @@ import { FRIGHT, GAITS_OF_TARAZ, habitOf, runsCovered, walkOf } from './motion/m
 import { rowAt, shootReels, TURN_TIME, type Reel, type Reels } from './motion/reels';
 import { RISE } from './motion/fall';
 import { BUSINESSES } from './places';
-import { collisionIndex, SpatialIndex } from './spatial';
-import { TARAZ_ROADS, roadsByCell, doAABBsOverlap, isPointInTalasRiver } from './tarazMapData';
+import { obstacleIndex } from './obstacles';
+import { SpatialIndex } from './spatial';
+import { TARAZ_ROADS, roadsByCell, isPointInTalasRiver } from './tarazMapData';
 import type { AABB, NpcState, VehicleState } from './types';
 import type { WorldSimState } from './vehiclePhysics';
 
@@ -16,15 +17,29 @@ import type { WorldSimState } from './vehiclePhysics';
 type Walk = { x: number; z: number; dx: number; dz: number; len: number; id: number; stay?: Stay };
 type Point = { x: number; z: number };
 export function crowdPaths(boxes: AABB[]) {
-  const grid = collisionIndex(boxes),
-    routes: Walk[] = [];
-  const body = { id: 'foot', kind: 'wall' as const, minX: 0, maxX: 0, minZ: 0, maxZ: 0, height: 2 };
+  const grid = obstacleIndex(boxes),
+    routes: Walk[] = [],
+    ROOM = 0.6;
+  // Asked a hundred thousand times while the city is built: is there room for somebody to stand?
   function valid(x: number, z: number) {
-    body.minX = body.maxX = x;
-    body.minZ = body.maxZ = z;
-    for (const b of grid.at(x, z)) if (doAABBsOverlap(body, b, 0.6)) return false;
-    for (const r of roadsByCell.at(x, z)) {
-      const u = r.x2 - r.x1,
+    const near = grid.at(x, z);
+    for (let i = 0; i < near.length; i++) {
+      const b = near[i],
+        dx = x - b.x,
+        dz = z - b.z,
+        far = b.far + ROOM * 1.5;
+      if (dx > far || dx < -far || dz > far || dz < -far) continue;
+      // A square of this size around the feet against the turned box, along the axes of both.
+      const c = Math.abs(b.c),
+        s = Math.abs(b.s),
+        turned = ROOM * (c + s);
+      if (Math.abs(dx) >= b.hx * c + b.hz * s + ROOM || Math.abs(dz) >= b.hx * s + b.hz * c + ROOM) continue;
+      if (Math.abs(dx * b.c - dz * b.s) < b.hx + turned && Math.abs(dx * b.s + dz * b.c) < b.hz + turned) return false;
+    }
+    const roads = roadsByCell.at(x, z);
+    for (let i = 0; i < roads.length; i++) {
+      const r = roads[i],
+        u = r.x2 - r.x1,
         v = r.z2 - r.z1;
       const t = Math.min(1, Math.max(0, ((x - r.x1) * u + (z - r.z1) * v) / (u * u + v * v)));
       if ((x - r.x1 - u * t) ** 2 + (z - r.z1 - v * t) ** 2 < (r.width * 0.5 + 0.37) ** 2) return false;

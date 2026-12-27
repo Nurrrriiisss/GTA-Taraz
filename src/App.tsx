@@ -351,6 +351,8 @@ export default function App() {
           radio={engineRef.current!.radio}
           graphics={() => engineRef.current!.graphics()}
           onGraphics={(choice) => engineRef.current!.setGraphics(choice)}
+          setting={(id) => engineRef.current!.setting(id)}
+          onSetting={(id, value) => engineRef.current!.setSetting(id, value)}
           onResume={handleResume}
           onRestart={handleRestart}
           onTitle={handleReturnToTitle}

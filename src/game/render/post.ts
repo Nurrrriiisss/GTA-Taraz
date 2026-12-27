@@ -510,7 +510,7 @@ export class Post {
     else off(this.fogC);
     this.mips.forEach((m, i) => (this.tier.bloom ? part(m, 2 ** (i + 2)) : off(m)));
     for (const t of [this.softA, this.softB, this.layer, this.hazeMap]) off(t);
-    if (this.tier.samples) off(this.flatPicture);
+    if (this.tier.samples || !this.tier.smooth) off(this.flatPicture);
     else this.flatPicture.setSize(full.x, full.y);
     this.aoPass.uniforms.texel.value.set(1 / x, 1 / y);
     this.finish.uniforms.texel.value.set(1 / x, 1 / y);
@@ -538,7 +538,7 @@ export class Post {
   /** Compile materials for the buffer they will be drawn into, without waiting for the result. */
   warm(scene: T.Scene, camera: T.Camera, overlay?: Overlay) {
     const r = this.renderer,
-      last = this.tier.samples || !this.tier.bloom ? null : this.flatPicture;
+      last = this.tier.samples || !this.tier.smooth ? null : this.flatPicture;
     for (const [material, target, used] of [
       [this.aoPass, this.shade, this.tier.ao],
       [this.blurPass, this.shade, this.tier.ao],
@@ -725,7 +725,7 @@ export class Post {
     f.cover.value = p.cover;
     f.time.value = p.time;
     f.speed.value.set(this.seenBefore && this.tier.wide ? p.speed : 0, p.still);
-    if (this.tier.samples || !this.tier.bloom) this.draw(this.finish, null);
+    if (this.tier.samples || !this.tier.smooth) this.draw(this.finish, null);
     else {
       this.draw(this.finish, this.flatPicture);
       this.edges.uniforms.map.value = this.flatPicture.texture;
@@ -738,6 +738,14 @@ export class Post {
   /** The next frame shows another place. Do not smear it over the last one. */
   cut() {
     this.seenBefore = false;
+  }
+  /** All pictures between the scene and the screen, for the count of memory. */
+  *pictures(): Generator<{ texture: T.Texture; samples: number }> {
+    const s = this.scene,
+      samples = s.samples ? s.samples + 1 : 1;
+    yield { texture: s.texture, samples };
+    if (s.depthTexture) yield { texture: s.depthTexture, samples };
+    for (const t of [this.shade, this.shade2, this.fogA, this.fogB, this.fogC, this.softA, this.softB, this.flatPicture, this.layer, this.hazeMap, ...this.mips]) yield { texture: t.texture, samples: 1 };
   }
   dispose() {
     this.scene.depthTexture?.dispose();

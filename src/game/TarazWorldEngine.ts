@@ -26,7 +26,8 @@ import { beacon } from './render/effects';
 import { fuse, sleepWhenHidden } from './render/fuse';
 import { Governor } from './render/governor';
 import { Meadow } from './render/greenery';
-import { FrameMeter } from './render/meter';
+import { estimate, GpuClock, Overlay, type Reading } from './render/overlay';
+import { compose, crowdsOf, Limiter, loadSettings, parse, saveSettings, show, type Item, type Settings } from './render/settings';
 import {
   loadChoice,
   lowerLevel,
@@ -35,6 +36,7 @@ import {
   TIERS,
   type Choice,
   type Level,
+  type Tier,
 } from './render/quality';
 import { Stage } from './render/stage';
 import { Arrival } from './motion/arrival';
@@ -130,7 +132,8 @@ const _place = new THREE.Matrix4();
 const _raycaster = new THREE.Raycaster();
 const _tmpColor = new THREE.Color();
 
-const SHUT = [0, 0] as const,
+const LEVEL_NAMES: Record<Level, string> = { low: 'LOW', medium: 'MEDIUM', high: 'HIGH', ultra: 'ULTRA' },
+  SHUT = [0, 0] as const,
   /** Half the height of the normal picture, one metre away. */
   VIEW_WIDTH = Math.tan(THREE.MathUtils.degToRad(58 / 2));
 
@@ -148,7 +151,13 @@ export class TarazWorldEngine {
   private gpu = '';
   private stage: Stage;
   private meadow: Meadow;
-  private meter = new FrameMeter();
+  /** Single items of the graphics menu that differ from the preset. */
+  private settings: Settings = loadSettings();
+  private tier: Tier = compose('high', this.settings);
+  private overlay!: Overlay;
+  private limiter = new Limiter();
+  /** Milliseconds that the processor works on a frame, smoothed. */
+  private cpu = 0;
   private governor = new Governor(() => this.choice === 'auto' && lowerLevel(this.level) !== null);
   /** The level before the last step down, in case it has to be undone. */
   private before: Level | null = null;
@@ -232,7 +241,7 @@ export class TarazWorldEngine {
       this.cast?.near,
       this.cast?.beatOf
     );
-    const tier = TIERS[this.level],
+    const { tier } = this,
       { player, phase } = this.sim,
       car = phase === 'playing' ? getPlayerVehicle(this.sim) : null;
     this.camera.updateMatrixWorld();
@@ -254,7 +263,6 @@ export class TarazWorldEngine {
       still: this.camera.position.distanceTo(_vecA.set(player.x, 1, player.z)) + 2.5,
       film: phase === 'title' ? TITLE_LENS : phase === 'intro' ? this.arrivalLens : null,
     });
-    this.meter.count(this.stage.calls, this.stage.triangles, this.level);
   }
 
   /** Focus of the last shots. It opens up as the player takes over. */
@@ -276,11 +284,56 @@ export class TarazWorldEngine {
   }
   private applyLevel(level: Level): void {
     this.level = level;
+    const tier = (this.tier = compose(level, this.settings));
     this.renderer.setPixelRatio(this.pixelRatio());
-    this.stage.post.setScale(this.governor.scale);
-    this.stage.setTier(TIERS[level]);
-    this.fleet.setQuality(TIERS[level].cars);
-    this.vfx.setLevel(level);
+    this.stage.post.setScale(this.share);
+    this.stage.setTier(tier);
+    this.fleet.setQuality(tier.cars);
+    this.vfx.setLevel(this.settings.particles ?? level, tier.sheet);
+    this.crowd.share = crowdsOf(level, this.settings).people;
+  }
+  /** Share of the full resolution: what the player wants, and what the governor leaves of it. */
+  private get share() {
+    return (this.settings.resolution ?? 1) * (this.settings.dynamic === false ? 1 : this.governor.scale);
+  }
+  /** One line of the fine print, as the menu writes it. Empty means "as in the preset". */
+  public setting(id: Item): string {
+    return show(id, this.settings);
+  }
+  public setSetting(id: Item, value: string): void {
+    const next = { ...this.settings };
+    if (value === '') delete next[id];
+    else Object.assign(next, { [id]: parse(id, value) });
+    this.settings = next;
+    saveSettings(next);
+    this.governor.reset();
+    this.applyLevel(this.level);
+    if (this.sleeping) this.drawScene();
+  }
+  /** For the panel behind F3. All of it is counted at the moment of asking. */
+  private reading(): Reading {
+    const { sim, stage, fleet, vfx, tier } = this,
+      { width, height } = stage.post.resolution;
+    let meshes = 0;
+    this.scene.traverseVisible((o) => {
+      if (o instanceof THREE.Mesh && !(o instanceof THREE.InstancedMesh && !o.count)) meshes++;
+    });
+    const awake = sim.vehicles.filter((v) => !v.rest).length + sim.loose.filter((o) => !o.asleep).length + sim.npcs.filter((n) => n.y > 0.01 || n.knockdownTimer > 0).length + 1,
+      { puffs, sparks, scrap } = vfx.stats;
+    return {
+      cpu: this.cpu,
+      calls: stage.calls,
+      triangles: stage.triangles,
+      meshes,
+      chunks: [stage.districts.count.near, stage.districts.list.length, stage.districts.count.shown],
+      people: [sim.npcs.length, this.crowd.shown],
+      cars: [fleet.count.shown, sim.vehicles.length, fleet.count.fine + fleet.count.plain],
+      bodies: [awake + scrap, sim.vehicles.length + sim.loose.length + sim.npcs.length + scrap + 1],
+      particles: puffs + sparks,
+      graphics: estimate([this.scene, ...vfx.roots], stage.pictures()),
+      resolution: [width, height, this.share],
+      preset: LEVEL_NAMES[this.level] + (this.choice === 'auto' ? ', automatic' : '') + (Object.keys(this.settings).length ? ', changed by hand' : '') + (tier.shadow ? '' : ', no shadows'),
+    };
   }
 
   public readonly radio = new Radio(
@@ -452,7 +505,10 @@ export class TarazWorldEngine {
     // 3. Lights, sky, shadows, reflections and the lens: render/stage.ts
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(58, width / height, 0.18, 3800);
-    this.stage = new Stage(this.renderer, this.scene, TIERS[this.level], this.isSoftwareGl);
+    this.tier = compose(this.level, this.settings);
+    this.stage = new Stage(this.renderer, this.scene, this.tier, this.isSoftwareGl);
+    this.stage.post.setScale(this.share);
+    this.overlay = new Overlay(new GpuClock(this.renderer), () => this.reading());
     this.meadow = new Meadow(TIERS.ultra.grass);
     this.scene.add(this.meadow.mesh);
     this.stage.unmirrored.push(this.meadow.mesh);
@@ -509,7 +565,7 @@ export class TarazWorldEngine {
       (id) => this.crowd.beatOf(id)
     );
     this.arrival = new Arrival(this.nurislam.actor);
-    this.fleet = new FleetView(this.textures.contactShadowMap, TIERS[this.level].cars, this.chores, WHEEL_TURNS);
+    this.fleet = new FleetView(this.textures.contactShadowMap, this.tier.cars, this.chores, WHEEL_TURNS);
     this.fleet.wrecked = (id) => !!this.sim.vehicles.find((v) => v.id === id)?.wreck;
     // Everybody who may come round a corner: passers-by, officers of every unit and the three crews.
     const officer = (division: Division) => ({ appearance: 'officer' as const, officer: { division } as NpcState['officer'] });
@@ -593,6 +649,9 @@ export class TarazWorldEngine {
 
     this.updateDayNightLighting(this.sim.phase === 'title' ? 16.6 : this.sim.timeOfDayHours);
     this.onHudUpdate(buildHudSnapshot(this.sim));
+    // The presets decide about the crowd and the sheets of the effects, too.
+    this.crowd.share = crowdsOf(this.level, this.settings).people;
+    this.vfx.setLevel(this.settings.particles ?? this.level, this.tier.sheet);
     // Compilers work in the background while the loading screen stays up.
     this.ready = Promise.all([this.stage.warm(this.camera), this.vfx.load().catch(() => {})]).then(() => {
       if (this.disposed) return;
@@ -694,7 +753,7 @@ export class TarazWorldEngine {
 
   private syncPeople(dt: number): void {
     this.cast.listen(this.sim, dt);
-    this.cast.update(this.sim, this.camera.position, dt, this.stage.brightness, TIERS[this.level].people);
+    this.cast.update(this.sim, this.camera.position, dt, this.stage.brightness, this.tier.people);
   }
   /** Nurislam, wherever he is: on foot, in the water, in the air or behind a wheel. */
   private syncPlayer(dt: number): void {
@@ -711,13 +770,14 @@ export class TarazWorldEngine {
   }
 
   private pixelRatio(): number {
-    return this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, TIERS[this.level].pixelRatio);
+    return this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.tier.pixelRatio);
   }
   /** Hold 60 frames a second: fewer pixels first, a lower tier next. See render/governor.ts. */
   private keepPace(frame: number): void {
-    if (this.isSoftwareGl) return;
+    // A limit set by hand is not slowness.
+    if (this.isSoftwareGl || this.settings.dynamic === false || (this.settings.fps && this.settings.fps < 58)) return;
     const order = this.governor.frame(frame);
-    if (order === 'scale') this.stage.post.setScale(this.governor.scale);
+    if (order === 'scale') this.stage.post.setScale(this.share);
     else if (order === 'lower') {
       this.before = this.level;
       this.applyLevel(lowerLevel(this.level) ?? this.level);
@@ -737,6 +797,12 @@ export class TarazWorldEngine {
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      return;
+    }
+    if (e.code === 'F3') {
+      // Browsers would open their search.
+      e.preventDefault();
+      if (!e.repeat) this.overlay.toggle();
       return;
     }
     this.audio.unlock();
@@ -1492,8 +1558,12 @@ export class TarazWorldEngine {
       return;
     }
     const now = performance.now();
+    if (this.settings.fps && this.limiter.skip(now, this.settings.fps)) {
+      this.frameId = requestAnimationFrame(this.tick);
+      return;
+    }
     const rawDt = (now - this.lastTimeMs) / 1000;
-    this.meter.frame(rawDt);
+    this.overlay.frame(rawDt);
     this.lastTimeMs = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     this.frameTime = dt;
@@ -1544,7 +1614,7 @@ export class TarazWorldEngine {
       const input = this.readInputState();
       if (this.sim.phase === 'playing') {
         this.crowd.activate(this.sim);
-        recycleTraffic(this.sim, createVehicle, this.isSoftwareGl ? 8 : 18);
+        recycleTraffic(this.sim, createVehicle, this.isSoftwareGl ? 8 : crowdsOf(this.level, this.settings).cars);
       }
       advance(this.sim, input, dt);
 
@@ -1751,7 +1821,10 @@ export class TarazWorldEngine {
       }
     }
 
+    if (this.overlay.open) this.overlay.gpu.begin();
     this.drawScene();
+    this.overlay.gpu.end();
+    this.cpu += (performance.now() - now - this.cpu) * 0.1;
     if (this.chores.waiting) this.chores.step(this.sim.phase === 'playing' ? 1.5 : 6);
     this.scheduleNextFrame();
   };
@@ -1781,7 +1854,7 @@ export class TarazWorldEngine {
     this.audio.dispose();
     this.textures.dispose();
     this.stage.dispose();
-    this.meter.dispose();
+    this.overlay.dispose();
 
     this.scene.traverse((obj) => {
       const mesh = obj as THREE.Mesh;

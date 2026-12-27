@@ -35,6 +35,9 @@ export class Mirror {
       magFilter: T.LinearFilter,
     });
   }
+  get picture() {
+    return this.target?.texture ?? null;
+  }
   free() {
     this.target?.dispose();
     this.target = null;

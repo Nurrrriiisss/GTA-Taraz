@@ -309,6 +309,13 @@ export class SunShadows {
       .multiply(c.matrixWorldInverse);
     this.info.w = 1;
   }
+  *pictures(): Generator<{ texture: T.Texture; samples: number }> {
+    for (const t of [this.light.shadow.map, this.farMap, this.blocks, this.spread]) {
+      if (!t) continue;
+      yield { texture: t.texture, samples: 1 };
+      if (t.depthTexture) yield { texture: t.depthTexture, samples: 1 };
+    }
+  }
   dispose() {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (this.raw) gl.deleteSampler(this.raw);

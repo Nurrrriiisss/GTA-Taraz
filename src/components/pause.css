@@ -492,3 +492,38 @@
   background: var(--sun);
   color: #11151d;
 }
+
+.fine-print {
+  margin-top: 10px;
+}
+.fine-print summary {
+  padding: 8px 0;
+  cursor: pointer;
+  color: var(--sun);
+}
+.fine-print label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+  font-size: 14px;
+}
+.fine-print select {
+  flex: 0 0 148px;
+  padding: 5px 8px;
+  font: inherit;
+  color: inherit;
+  background: #ffffff14;
+  border: 1px solid #ffffff2e;
+  border-radius: 4px;
+}
+.fine-print option {
+  color: #11151d;
+  background: #fff;
+}
+.fine-print select:focus-visible,
+.fine-print summary:focus-visible {
+  outline: 2px solid var(--sun);
+  outline-offset: 2px;
+}

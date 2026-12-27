@@ -10,8 +10,6 @@ export interface VfxPreset {
   density: number;
   /** Size of the picture that particles are drawn into, relative to the scene. */
   layer: number;
-  /** Size of the sprite sheets relative to the files. */
-  sheet: 0.5 | 1;
   /** Lamps lit at once by fire, blasts and shots. */
   lamps: number;
   /** Bullet marks and burns, pieces of skid marks, flying scrap, shell casings. */
@@ -38,7 +36,6 @@ export const VFX: Record<Level, VfxPreset> = {
     sparks: 160,
     density: 0.4,
     layer: 0.5,
-    sheet: 0.5,
     lamps: 2,
     marks: 48,
     skids: 256,
@@ -56,7 +53,6 @@ export const VFX: Record<Level, VfxPreset> = {
     sparks: 420,
     density: 0.7,
     layer: 0.5,
-    sheet: 0.5,
     lamps: 3,
     marks: 110,
     skids: 640,
@@ -74,7 +70,6 @@ export const VFX: Record<Level, VfxPreset> = {
     sparks: 900,
     density: 1,
     layer: 0.5,
-    sheet: 1,
     lamps: 5,
     marks: 220,
     skids: 1400,
@@ -92,7 +87,6 @@ export const VFX: Record<Level, VfxPreset> = {
     sparks: 1800,
     density: 1.5,
     layer: 1,
-    sheet: 1,
     lamps: 8,
     marks: 400,
     skids: 2800,

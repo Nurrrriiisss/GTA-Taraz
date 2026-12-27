@@ -151,6 +151,7 @@ export function buildCity(stage: Stage, textures: ProceduralTextureSet): City {
   }
   for (const ramp of TARAZ_STUNT_RAMPS) scenery.add(buildStuntRampMesh(ramp, true));
   districts.freeze();
+  scenery.freeze();
 
   // What moves or comes and goes stays outside, in the hands of the engine.
   const train = buildExpress(true);

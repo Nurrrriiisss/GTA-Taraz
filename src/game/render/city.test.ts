@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as T from 'three';
 import { TARAZ_BUILDINGS, TARAZ_TREES } from '../tarazMapData';
-import { Districts } from './districts';
+import { Districts, Scenery } from './districts';
 import { buildFarCity } from './farcity';
 import { Governor } from './governor';
 import { TIERS } from './quality';
@@ -144,4 +144,41 @@ test('every tree wears one dress at a time, and does not change back and forth a
   assert.equal(worn(leaves * 1.08), 'plain');
   assert.equal(worn(leaves * 0.98), 'plain');
   assert.equal(worn(leaves * 0.9), 'leafy');
+});
+test('buildings come to the graphics card before they are needed, and the oldest leave it', () => {
+  const root = new T.Group(),
+    sent: T.Texture[] = [],
+    scenery = new Scenery(root, (t) => sent.push(t), 3.2e6),
+    gone: number[] = [],
+    shared = new T.MeshBasicMaterial();
+  const shops = Array.from({ length: 12 }, (_, i) => {
+    const map = new T.DataTexture(new Uint8Array(512 * 512 * 4), 512, 512),
+      shop = new T.Mesh(new T.BoxGeometry(12, 8, 12).translate(i * 300, 4, 0), new T.MeshBasicMaterial({ map })),
+      step = new T.Mesh(new T.BoxGeometry(1, 1, 1).translate(i * 300, 0, 8), shared);
+    map.addEventListener('dispose', () => gone.push(i));
+    const g = new T.Group();
+    g.add(shop, step);
+    scenery.add(g);
+    return { map, g };
+  });
+  shared.addEventListener('dispose', () => assert.fail('a material of all shops was thrown away'));
+  scenery.freeze();
+  const eye = new T.Vector3(-600, 2, 30);
+  let early = 0;
+  for (let t = 0; t < 130; t += 0.1) {
+    eye.x += 3;
+    const before = sent.length;
+    scenery.update(eye, everywhere(), TIERS.high, 0.1);
+    if (sent.length === before) continue;
+    // A picture is sent while its shop is still too far away to be drawn.
+    const i = shops.findIndex((s) => s.map === sent.at(-1));
+    if (!shops[i].g.visible) early++;
+    assert.equal(sent.length, before + 1);
+  }
+  assert.ok(early >= 8, `${early} of ${sent.length} came early`);
+  assert.ok(gone.length >= 5 && gone[0] === 0, `${gone}`);
+  assert.ok(scenery.bytes < 5e6, `${scenery.bytes}`);
+  // Back at the beginning the first shop is there again.
+  scenery.update(new T.Vector3(0, 2, 30), everywhere(), TIERS.high, 0.1);
+  assert.ok(shops[0].g.visible);
 });

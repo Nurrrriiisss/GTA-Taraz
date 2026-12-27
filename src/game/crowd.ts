@@ -247,6 +247,15 @@ export class Crowd extends T.Group {
 
   // Give nearby walkers persistent physics state while preserving their
   // instanced outfit, route and animation. Retire only outside the shot.
+  /** Figures in the last picture. */
+  get shown() {
+    return this.near.count + this.far.count;
+  }
+  /** Share of the passers-by who are out in the streets, from the graphics settings. */
+  share = 1;
+  private stays(id: number) {
+    return (id * 0.618034) % 1 >= this.share;
+  }
   activate(sim: WorldSimState) {
     const p = sim.player;
     sim.npcs = sim.npcs.filter(
@@ -258,7 +267,7 @@ export class Crowd extends T.Group {
     const armed = sim.street.arms.held !== 'fists' && sim.street.arms.held !== 'spray';
     const radius = armed ? 34 : p.inVehicleId ? 15 : 9;
     for (const r of this.grid.range(p.x, p.z, radius)) {
-      if (active.has(r.id)) continue;
+      if (active.has(r.id) || this.stays(r.id)) continue;
       const q = walkAt(r, sim.elapsedTime);
       if (
         Math.hypot(q.x - p.x, q.z - p.z) > radius ||
@@ -390,7 +399,7 @@ export class Crowd extends T.Group {
       if (dist < SIGHT ** 2) visible.push({ x: n.x, z: n.z, yaw: n.yaw, id: n.routeId, dist, still: n.pauseTimer > 0 });
     }
     for (const r of this.grid.range(camera.x, camera.z, SIGHT)) {
-      if (active.has(r.id)) continue;
+      if (active.has(r.id) || this.stays(r.id)) continue;
       const p = walkAt(r, time),
         dist = (p.x - camera.x) ** 2 + (p.z - camera.z) ** 2;
       if (dist < SIGHT ** 2) visible.push({ ...p, dist, id: r.id, stay: r.stay });

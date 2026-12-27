@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { districtKey } from '../cityMeshes';
 import type { Tier } from './quality';
+import { bytesOf } from './overlay';
 import { Stock } from './stock';
 
 /**
@@ -276,13 +277,42 @@ export class Districts {
 const _at = new T.Vector3(),
   _dir = new T.Vector3();
 
+interface Piece {
+  object: T.Object3D;
+  sphere: T.Sphere;
+  /** Metres at which it is still drawn. */
+  reach: number;
+  /** What belongs to it alone and takes room on the graphics card. */
+  geometries: T.BufferGeometry[];
+  textures: T.Texture[];
+  bytes: number;
+  /** It is on the graphics card, and when it was last needed. */
+  there: boolean;
+  seen: number;
+}
+/** Seconds of driving that are looked ahead, and after which an unseen building may be put away. */
+const AHEAD = 4,
+  AWAY = 20;
 /**
  * Single pieces that stand still: landmarks, shops, bridges, lawns. Each is shown up to a
- * distance that fits its size.
+ * distance that fits its size. Their shapes and signs come to the graphics card a little before
+ * they are needed and leave it when the room is wanted for others.
  */
 export class Scenery {
-  private list: { object: T.Object3D; sphere: T.Sphere; reach: number }[] = [];
-  constructor(private root: T.Object3D) {}
+  private list: Piece[] = [];
+  private fetch: T.Texture[] = [];
+  private last = new T.Vector3(1e9, 0, 0);
+  private way = new T.Vector3();
+  private clock = 0;
+  private rest = 0;
+  /** Bytes on the graphics card, pictures and shapes of all pieces together, and the limit. */
+  bytes = 0;
+  constructor(
+    private root: T.Object3D,
+    /** Sends a picture to the graphics card. */
+    private upload: (t: T.Texture) => void = () => {},
+    public limit = 40e6
+  ) {}
   private settle(object: T.Object3D) {
     this.root.add(object);
     object.updateMatrixWorld(true);
@@ -298,13 +328,97 @@ export class Scenery {
       const sphere = new T.Box3().setFromObject(object).getBoundingSphere(new T.Sphere());
       if (sphere.isEmpty()) continue;
       const r = sphere.radius;
-      this.list.push({ object, sphere, reach: r < 3 ? 130 : r < 6 ? 220 : r < 12 ? 340 : r < 20 ? 900 : Infinity });
+      this.list.push({
+        object,
+        sphere,
+        reach: r < 3 ? 130 : r < 6 ? 220 : r < 12 ? 340 : r < 20 ? 900 : Infinity,
+        geometries: [],
+        textures: [],
+        bytes: 0,
+        there: false,
+        seen: -1e9,
+      });
     }
   }
-  update(eye: T.Vector3, frustum: T.Frustum, tier: Tier) {
-    for (const { object, sphere, reach } of this.list) {
-      const dist = sphere.center.distanceTo(eye) - sphere.radius;
-      object.visible = dist < Math.min(reach, tier.horizon) && (dist < 60 || frustum.intersectsSphere(sphere));
+  /** Find out what every piece has for itself. What two of them share always stays. */
+  freeze() {
+    const owners = new Map<object, Piece | null>(),
+      note = (thing: object, p: Piece) => owners.set(thing, owners.has(thing) && owners.get(thing) !== p ? null : p);
+    for (const p of this.list)
+      p.object.traverse((o) => {
+        if (!(o instanceof T.Mesh)) return;
+        note(o.geometry, p);
+        for (const m of [o.material].flat() as T.Material[])
+          for (const v of Object.values(m)) if (v instanceof T.Texture) note(v, p);
+      });
+    for (const [thing, p] of owners) {
+      if (!p) continue;
+      if (thing instanceof T.Texture) {
+        p.textures.push(thing);
+        p.bytes += bytesOf(thing);
+      } else {
+        const g = thing as T.BufferGeometry;
+        p.geometries.push(g);
+        for (const a of [...Object.values(g.attributes), g.index]) if (a) p.bytes += (a.array as Uint8Array).byteLength ?? 0;
+      }
     }
+  }
+  update(eye: T.Vector3, frustum: T.Frustum, tier: Tier, seconds = 0) {
+    this.clock += seconds;
+    // Where he will be in some seconds. A jump across the city is no movement.
+    if (seconds > 0) {
+      _dir.copy(eye).sub(this.last).divideScalar(seconds);
+      if (_dir.length() < 90) this.way.lerp(_dir, Math.min(1, seconds * 3));
+      else this.way.set(0, 0, 0);
+      this.last.copy(eye);
+    }
+    for (const p of this.list) {
+      const dist = p.sphere.center.distanceTo(eye) - p.sphere.radius;
+      const shown = (p.object.visible = dist < Math.min(p.reach, tier.horizon) && (dist < 60 || frustum.intersectsSphere(p.sphere)));
+      if (!shown) continue;
+      p.seen = this.clock;
+      if (!p.there) this.arrive(p, false);
+    }
+    // One picture in a frame, so that a whole street of shops does not arrive at once.
+    const next = this.fetch.pop();
+    if (next) this.upload(next);
+    this.rest -= seconds;
+    if (this.rest > 0) return;
+    this.rest = 0.25;
+    this.lookAhead(eye);
+    if (this.bytes > this.limit) this.tidy();
+  }
+  private arrive(p: Piece, early: boolean) {
+    p.there = true;
+    this.bytes += p.bytes;
+    if (early) this.fetch.unshift(...p.textures);
+  }
+  /** Pieces that will come into reach soon, the nearest first. */
+  private lookAhead(eye: T.Vector3) {
+    if (this.fetch.length > 6) return;
+    _at.copy(eye).addScaledVector(this.way, AHEAD);
+    let best: Piece | null = null,
+      least = Infinity;
+    for (const p of this.list) {
+      if (p.there || !p.textures.length) continue;
+      const dist = p.sphere.center.distanceTo(_at) - p.sphere.radius;
+      if (dist < Math.min(p.reach, 700) && dist < least) {
+        least = dist;
+        best = p;
+      }
+    }
+    if (!best) return;
+    best.seen = this.clock;
+    this.arrive(best, true);
+  }
+  /** Put away what has not been seen for the longest time. It comes back by itself when it is drawn. */
+  private tidy() {
+    let oldest: Piece | null = null;
+    for (const p of this.list) if (p.there && this.clock - p.seen > AWAY && (!oldest || p.seen < oldest.seen)) oldest = p;
+    if (!oldest) return;
+    oldest.there = false;
+    this.bytes -= oldest.bytes;
+    for (const g of oldest.geometries) g.dispose();
+    for (const t of oldest.textures) t.dispose();
   }
 }

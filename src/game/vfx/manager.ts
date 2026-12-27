@@ -118,9 +118,15 @@ export class VfxManager {
       },
     };
   }
+  /** Size of the sheets with smoke and fire, relative to the files. */
+  private sheet: 0.5 | 1 = 1;
+  /** Everything of the effects that takes room on the graphics card. */
+  get roots() {
+    return [this.air, this.world];
+  }
   /** Resolves when the films are unpacked. */
   load() {
-    return this.sheets.load(this.preset.sheet);
+    return this.sheets.load(this.sheet);
   }
 
   private build() {
@@ -150,13 +156,14 @@ export class VfxManager {
     for (const part of [this.billows, this.sparks, this.haze, this.marks, this.skids, this.scrap]) part.dispose();
   }
   /** Another graphics level: every pool gets a new size, and the old ones are freed. */
-  setLevel(level: Level) {
+  setLevel(level: Level, sheet: 0.5 | 1) {
     const next = VFX[level];
+    this.sheet = sheet;
+    this.sheets.setScale(sheet);
     if (next === this.preset) return;
     this.preset = next;
     this.demolish();
     this.build();
-    this.sheets.setScale(next.sheet);
     const o = this.stage.overlay!;
     o.scale = next.layer;
     o.mirrored = next.mirrored;

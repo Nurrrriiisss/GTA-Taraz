@@ -25,6 +25,7 @@ import { CrewPage } from './StreetLife';
 import type { HudSnapshot } from '../game/types';
 import type { Radio } from '../game/radio';
 import type { Choice, Level } from '../game/render/quality';
+import { ITEMS, type Item } from '../game/render/settings';
 import portrait from './cover.webp?inline';
 import lights from './lights.webp?inline';
 import station from './station.webp?inline';
@@ -46,6 +47,8 @@ type Props = {
   onCheat: (code: string) => boolean;
   graphics: () => { choice: Choice; level: Level };
   onGraphics: (choice: Choice) => void;
+  setting: (id: Item) => string;
+  onSetting: (id: Item, value: string) => void;
 };
 const LEVELS: Record<Choice, string> = {
   auto: 'Авто',
@@ -263,6 +266,38 @@ function Options(p: Props) {
           Сейчас: {LEVELS[picture.level].toLowerCase()}. «Авто» подбирает качество под видеокарту и снижает его, если
           игра тормозит.
         </p>
+        <details className="fine-print" data-testid="gfx-details">
+          <summary>Подробные настройки</summary>
+          {ITEMS.map(({ id, label, choices }) => (
+            <label key={id}>
+              <span>{label}</span>
+              <select
+                data-testid={'gfx-item-' + id}
+                value={p.setting(id)}
+                onChange={(e) => {
+                  p.onSetting(id, e.target.value);
+                  setPicture({ ...p.graphics() });
+                }}
+              >
+                <option value="">Как в наборе</option>
+                {choices.map(([value, name]) => (
+                  <option key={value} value={value}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+          <button
+            onClick={() => {
+              for (const { id } of ITEMS) if (p.setting(id)) p.onSetting(id, '');
+              setPicture({ ...p.graphics() });
+            }}
+          >
+            Сбросить
+          </button>
+          <p>F3 в игре показывает кадры в секунду, время процессора и видеокарты и память.</p>
+        </details>
       </div>
       <div>
         <h3>Статистика</h3>

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BUDGET, lowerLevel, ORDER, readChoice, resolveLevel, TIERS } from './quality';
+import { FrameLog } from './overlay';
+import { BUDGET, lowerLevel, ORDER, readChoice, resolveLevel, TIERS, type Level, type Tier } from './quality';
+import { compose, crowdsOf, ITEMS, Limiter, parse, readSettings, show, writeSettings, type Settings } from './settings';
 import { blankLook, HOURS, lookAt } from './palette';
 import { heightField, PANORAMA, paintRange } from './mountains';
 import { residentialBlocks } from './facades';
@@ -79,4 +81,66 @@ test('every house has a body, a roof and its details', () => {
   assert.equal(count(blocks), lots.length * 2);
   assert.ok(count(details) > 5000);
   for (const m of [...blocks, ...details]) assert.ok(m.castShadow && m.receiveShadow);
+});
+
+test('every item of the fine print changes the preset where it should and nowhere else', () => {
+  assert.deepEqual(compose('high', {}), TIERS.high);
+  const changed = (level: Level, s: Settings) => {
+    const t = compose(level, s);
+    return Object.keys(t).filter((k) => JSON.stringify(t[k as keyof Tier]) !== JSON.stringify(TIERS[level][k as keyof Tier]));
+  };
+  assert.deepEqual(changed('high', { shadows: 'off' }).sort(), ['farReach', 'farShadow', 'shadow', 'shadowReach', 'soft']);
+  assert.deepEqual(changed('high', { corners: 'off' }), ['ao']);
+  assert.deepEqual(changed('high', { edges: 'two' }), ['samples', 'smooth']);
+  assert.equal(compose('high', { edges: 'fast' }).samples, 0);
+  assert.equal(compose('low', { edges: 'four' }).samples, 4);
+  assert.deepEqual(changed('low', { view: 'ultra' }).sort(), ['cars', 'detail', 'horizon', 'range']);
+  assert.equal(compose('low', { view: 'ultra' }).cars.fine, TIERS.low.cars.fine);
+  assert.equal(compose('low', { damage: 'ultra' }).cars.fine, TIERS.ultra.cars.fine);
+  assert.deepEqual(changed('ultra', { reflections: 'off' }).sort(), ['mirror', 'wetMirror']);
+  assert.equal(crowdsOf('low', { traffic: 'ultra' }).cars, 24);
+  assert.equal(crowdsOf('ultra', { people: 'low' }).people, 0.5);
+  // Each value that the menu offers is understood, and is written back the same way.
+  for (const { id, choices } of ITEMS)
+    for (const [value] of choices) {
+      const s = { [id]: parse(id, value) } as Settings;
+      assert.equal(show(id, s), value, `${id} ${value}`);
+      assert.deepEqual(readSettings(writeSettings(s)), s);
+      for (const level of ORDER) assert.ok(compose(level, s).range > 0);
+    }
+  assert.deepEqual(readSettings('{"shadows":"enormous","fps":"60","junk":1}'), { fps: 60 });
+  assert.deepEqual(readSettings('not json'), {});
+});
+test('a limit of frames keeps its pace on every screen', () => {
+  const shown = (screen: number, fps: number) => {
+    const l = new Limiter();
+    let n = 0;
+    for (let i = 0; i < screen * 4; i++) if (!l.skip(1000 + (i * 1000) / screen, fps)) n++;
+    return n / 4;
+  };
+  assert.equal(shown(60, 0), 60);
+  for (const [screen, fps, want] of [
+    [60, 30, 30],
+    [60, 60, 60],
+    [144, 60, 60],
+    [144, 30, 30],
+    [120, 90, 90],
+    [75, 144, 75],
+  ])
+    assert.ok(Math.abs(shown(screen, fps) - want) <= want * 0.04 + 0.5, `${screen} Hz, limit ${fps}: ${shown(screen, fps)}`);
+});
+test('the panel tells the truth about uneven frames', () => {
+  const log = new FrameLog();
+  assert.deepEqual(log.read(), { now: 0, average: 0, low: 0, ms: 0 });
+  for (let i = 0; i < 1000; i++) log.add(i % 100 === 50 ? 50 : 10);
+  const r = log.read();
+  assert.ok(Math.abs(r.average - 1000 / 10.4) < 0.2);
+  // The slowest hundredth are the frames of 50 ms.
+  assert.ok(Math.abs(r.low - 20) < 0.5, `${r.low}`);
+  log.add(5000);
+  assert.equal(log.count, 1000);
+  for (let i = 0; i < 4000; i++) log.add(16.667);
+  assert.equal(log.count, 3600);
+  assert.ok(Math.abs(log.read().low - 60) < 0.1);
+  assert.deepEqual([...log.last(2)].map(Math.round), [17, 17]);
 });

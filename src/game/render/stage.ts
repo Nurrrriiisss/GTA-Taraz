@@ -80,7 +80,7 @@ export class Stage {
   ) {
     installAtmosphere();
     bakeLand();
-    this.scenery = new Scenery(scene);
+    this.scenery = new Scenery(scene, (t) => renderer.initTexture(t));
     this.baker = this.bake();
     this.surfaces = createSurfaces(this.baker.maps);
     scene.background = new T.Color();
@@ -282,7 +282,8 @@ export class Stage {
     // From inside a hall only the street before the door can be seen.
     const seen = shot.indoors ? { ...tier, range: 90, horizon: 240, detail: 40, leaves: 30 } : tier;
     this.districts.update(camera.position, this.frustum, seen, this.night.value > 0.01);
-    this.scenery.update(camera.position, this.frustum, seen);
+    this.scenery.update(camera.position, this.frustum, seen, Math.max(0, Math.min(0.1, this.time - this.drawn)));
+    this.drawn = this.time;
     this.reflectSky();
     this.clouds.update(camera.position, storm, this.shade);
     this.scene.updateMatrixWorld();
@@ -334,6 +335,8 @@ export class Stage {
   /** Whether any of the river can be seen past the houses. */
   private water: Glimpse | null = null;
   private camera: T.Camera | null = null;
+  /** Moment of the last picture by the clock of the wind. */
+  private drawn = 0;
   private mirrored = false;
   private reflect(shot: Shot) {
     const { tier } = this,
@@ -373,6 +376,15 @@ export class Stage {
     info.z = wet ? 1 : 0;
     info.w = shot.indoors ? 1 : 0;
     this.tally(this.renderer.info.render);
+  }
+  /** Pictures that belong to no material of the scene, for the count of memory. */
+  *pictures(): Generator<{ texture: T.Texture; samples: number }> {
+    yield* this.post.pictures();
+    yield* this.shadows.pictures();
+    if (this.mirror.picture) yield { texture: this.mirror.picture, samples: 1 };
+    for (const u of Object.values(airUniforms)) if (u.value instanceof T.Texture) yield { texture: u.value, samples: 1 };
+    for (const t of Object.values(this.baker.maps)) if (t instanceof T.Texture) yield { texture: t, samples: 1 };
+    if (this.scene.environment) yield { texture: this.scene.environment, samples: 1 };
   }
   dispose() {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.reset);

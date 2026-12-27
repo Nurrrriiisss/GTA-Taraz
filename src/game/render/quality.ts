@@ -3,12 +3,14 @@ import type { CarQuality } from '../cars/fleetView';
 export type Level = 'low' | 'medium' | 'high' | 'ultra';
 export type Choice = Level | 'auto';
 export interface Tier {
-  /** Multisampling of the scene buffer. Tiers without it smooth edges in the last pass. */
+  /** Multisampling of the scene buffer. Without it edges can be smoothed in the last pass. */
   samples: number;
+  smooth: boolean;
   /** 64-bit colour. The others store light in 32 bits, which halves the memory traffic. */
   wide: boolean;
-  /** Edge of the detail maps in texels. */
+  /** Edge of the detail maps in texels, and size of the sheets with smoke and fire. */
   detailMap: number;
+  sheet: 0.5 | 1;
   /** Shadow map around the player: edge in texels (0 is off) and half its side in metres. */
   shadow: number;
   shadowReach: number;
@@ -44,8 +46,10 @@ export interface Tier {
 export const TIERS: Record<Level, Tier> = {
   low: {
     samples: 0,
+    smooth: false,
     wide: false,
     detailMap: 256,
+    sheet: 0.5,
     shadow: 0,
     shadowReach: 0,
     soft: false,
@@ -68,8 +72,10 @@ export const TIERS: Record<Level, Tier> = {
   },
   medium: {
     samples: 0,
+    smooth: true,
     wide: false,
     detailMap: 512,
+    sheet: 0.5,
     shadow: 1536,
     shadowReach: 40,
     soft: false,
@@ -92,8 +98,10 @@ export const TIERS: Record<Level, Tier> = {
   },
   high: {
     samples: 4,
+    smooth: true,
     wide: true,
     detailMap: 1024,
+    sheet: 1,
     shadow: 2048,
     shadowReach: 48,
     soft: true,
@@ -117,8 +125,10 @@ export const TIERS: Record<Level, Tier> = {
   // For strong graphics cards. It is only ever chosen by hand.
   ultra: {
     samples: 4,
+    smooth: true,
     wide: true,
     detailMap: 1024,
+    sheet: 1,
     shadow: 3072,
     shadowReach: 56,
     soft: true,

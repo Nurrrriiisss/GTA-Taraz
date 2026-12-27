@@ -49,6 +49,34 @@ export const sillOf = (id: VehicleArchetypeId) =>
         ? 0.29
         : 0.197;
 
+/** End of an exhaust pipe, seen from the middle of the vehicle, and its radius. It points backwards. */
+export interface Pipe {
+  x: number;
+  y: number;
+  z: number;
+  r: number;
+}
+const pipes = new Map<VehicleArchetypeId, readonly Pipe[]>();
+/** One pipe on ordinary cars, two on fast ones, none on a bicycle. */
+export function pipesOf(id: VehicleArchetypeId): readonly Pipe[] {
+  let list = pipes.get(id);
+  if (list) return list;
+  const L = VEHICLE_SPECS[id].length / 2,
+    y = sillOf(id) + 0.045,
+    z = -L - 0.075,
+    two = (x: number, r: number) => [-1, 1].map((s) => ({ x: s * x, y, z, r }));
+  if (id === 'city_bmx') list = [];
+  else if (id === 'steppe_bike') list = [{ x: 0.17, y: 0.4, z: -0.745, r: 0.042 }];
+  else if (id === 'city_bus') list = [{ x: 0.86, y: y + 0.08, z, r: 0.062 }];
+  else if (id === 'silk_racer' || id === 'tolebi_gt') list = two(0.644, 0.056);
+  else if (id === 'steppe_suv') list = two(0.644, 0.046);
+  else if (id === 'patrol_cruiser') list = two(0.56, 0.04);
+  else if (id === 'hatch_sport') list = two(0.13, 0.045);
+  else list = [{ x: id === 'taraz_taxi' ? 0.52 : -0.54, y, z, r: 0.034 }];
+  pipes.set(id, list);
+  return list;
+}
+
 export interface Seat {
   /** Hip joints of the driver, and how far the trunk leans back in degrees. */
   x: number;

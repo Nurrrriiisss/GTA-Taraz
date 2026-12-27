@@ -28,6 +28,8 @@ export const OPEN = new T.DepthTexture(1, 1, T.UnsignedIntType);
 OPEN.compareFunction = T.LessEqualCompare;
 OPEN.minFilter = OPEN.magFilter = T.LinearFilter;
 
+/** Most lamps that can shine at the same time without being light objects. */
+export const BULBS = 8;
 /** One set of uniforms, shared by reference with every material. */
 export const airUniforms = {
   uAir: { value: air },
@@ -53,11 +55,13 @@ export const airUniforms = {
   uFarMatrix: { value: new T.Matrix4() },
   uNearMatrix: { value: new T.Matrix4() },
   /**
-   * Two small lamps that need no light object, so they can come and go without a new shader:
-   * position and reach in metres (0 is off), and colour times power.
+   * Small lamps that need no light object, so they can come and go without a new shader: position
+   * and reach in metres, colour times power, and how many of them are lit now. The ceiling lamps of
+   * a hall come first, then fire, blasts and shots, see vfx/lamps.ts.
    */
-  uBulb: { value: [new T.Vector4(), new T.Vector4()] },
-  uBulbColor: { value: [new T.Color(0, 0, 0), new T.Color(0, 0, 0)] },
+  uBulb: { value: Array.from({ length: BULBS }, () => new T.Vector4()) },
+  uBulbColor: { value: Array.from({ length: BULBS }, () => new T.Color(0, 0, 0)) },
+  uBulbs: { value: 0 },
   /**
    * A room or a tunnel that keeps out the light of the open sky. First xyz of the middle and the
    * share of sky light left inside (1 is off), then half the size and the turn.
@@ -94,7 +98,7 @@ export const PARS = /* glsl */ `
 #define TARAZ_AIR
 uniform vec4 uAir;uniform vec3 uLampColor;uniform vec4 uLandRect;uniform sampler2D uLand;uniform sampler2D uPlan;
 uniform sampler2D uNoise;uniform vec3 uSun;uniform vec3 uSunColor;uniform vec3 uSkyColor;uniform sampler2D uCloudMap;uniform vec3 uCloudRect;
-uniform sampler2D uMirror;uniform vec4 uMirrorInfo;uniform vec4 uBulb[2];uniform vec3 uBulbColor[2];uniform vec4 uShelter[2];
+uniform sampler2D uMirror;uniform vec4 uMirrorInfo;uniform vec4 uBulb[${BULBS}];uniform vec3 uBulbColor[${BULBS}];uniform float uBulbs;uniform vec4 uShelter[2];
 ${NOISE}
 /** World position and normal of this pixel, for code outside main(). */
 vec3 tzW=vec3(0.);vec3 tzN=vec3(0.,1.,0.);
@@ -215,7 +219,8 @@ const LAMPS = /* glsl */ `
     float pool=tzLand(tzWorld.xz).b;
     irradiance+=uLampColor*pool*pool*uAir.x*(.38+.62*max(0.,tzUp))*exp(-max(0.,tzWorld.y-.6)*.2);
   }
-  if(uBulb[0].w+uBulb[1].w>0.)for(int i=0;i<2;i++){
+  for(int i=0;i<${BULBS};i++){
+    if(float(i)>=uBulbs)break;
     vec3 to=uBulb[i].xyz-tzWorld;float d2=dot(to,to),r2=uBulb[i].w*uBulb[i].w;
     if(d2<r2){
       float fade=1.-d2/r2;

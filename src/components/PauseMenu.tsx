@@ -52,6 +52,7 @@ const LEVELS: Record<Choice, string> = {
   low: 'Низкая',
   medium: 'Средняя',
   high: 'Высокая',
+  ultra: 'Ультра',
 };
 const items = [
   ['missions', 'Задания', ListChecks],

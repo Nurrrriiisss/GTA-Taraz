@@ -1,5 +1,5 @@
-// Everything the street layer adds to the picture: guns in hand, tracers, blasts,
-// shop markers, graffiti, the jetpack, the parachute, rain, snow and dust.
+// Things the street layer adds to the picture: guns in hand, rockets, shop markers, graffiti, the
+// jetpack, the parachute, rain, snow and dust. Fire, smoke and flashes are made in vfx/.
 import * as T from 'three';
 import { currentRoom } from './interiors';
 import { at, REST } from './motion/skeleton';
@@ -8,18 +8,8 @@ import { SPOTS, TAGS, type SpotKind } from './streetPlaces';
 import type { WeaponId } from './arsenal';
 import type { CharacterVisualRig } from './people';
 import type { WorldSimState } from './vehiclePhysics';
+import type { Muzzle } from './vfx/guns';
 
-type Spawn = (
-  x: number,
-  y: number,
-  z: number,
-  vx: number,
-  vy: number,
-  vz: number,
-  scale: number,
-  life: number,
-  color: number
-) => void;
 const steel = 0x2b2f38,
   dark = 0x16181e,
   wood = 0x8a5128,
@@ -94,6 +84,8 @@ function weaponMesh(id: WeaponId) {
   );
   return mesh;
 }
+const _tip = new T.Vector3(),
+  _way = new T.Vector3();
 const muzzle: Record<string, number> = {
   pistol: -0.26,
   smg: -0.45,
@@ -342,14 +334,8 @@ export class StreetFx {
   ) as Record<string, T.Mesh>;
   private hand = new T.Group();
   private hands: T.Object3D[] = [];
-  private flash = new T.Mesh(
-    new T.OctahedronGeometry(0.16),
-    new T.MeshBasicMaterial({ color: 0xffdf72, toneMapped: false })
-  );
   private pack = new T.Group();
   private canopy = new T.Group();
-  private tracers: T.Mesh[] = [];
-  private blasts: T.Mesh[] = [];
   private rockets: T.Mesh[] = [];
   private lock: T.Mesh;
   private spots = new Map<string, T.Group>();
@@ -363,44 +349,12 @@ export class StreetFx {
     0,
     'float d=length(gl_PointCoord-.5);gl_FragColor=vec4(color,alpha*fade*(1.-smoothstep(.2,.5,d)));'
   );
-  private smokeIn = 0;
 
-  constructor(
-    private scene: T.Scene,
-    private spawn: Spawn
-  ) {
-    this.hand.add(...Object.values(this.weapons), this.flash);
+  constructor(private scene: T.Scene) {
+    this.hand.add(...Object.values(this.weapons));
     // Empty hands until update() knows what is held. The arrival never calls it.
     for (const o of this.hand.children) o.visible = false;
     this.hand.position.set(0, -0.04, 0.015);
-    this.flash.visible = false;
-    const trace = new T.BoxGeometry(0.03, 0.03, 1).translate(0, 0, 0.5),
-      glow = new T.MeshBasicMaterial({
-        color: 0xffe9a0,
-        transparent: true,
-        opacity: 0.85,
-        toneMapped: false,
-      });
-    for (let i = 0; i < 24; i++) this.tracers.push(this.hidden(new T.Mesh(trace, glow)));
-    const ball = new T.IcosahedronGeometry(1, 2);
-    for (let i = 0; i < 5; i++)
-      this.blasts.push(
-        this.hidden(
-          new T.Mesh(
-            ball,
-            // Bright in the middle, gone at the rim.
-            new T.ShaderMaterial({
-              transparent: true,
-              depthWrite: false,
-              uniforms: { tint: { value: new T.Color(0xffa132) }, alpha: { value: 1 } },
-              vertexShader:
-                'varying vec3 n,v;void main(){vec4 p=modelViewMatrix*vec4(position,1.);v=-p.xyz;n=normalMatrix*normal;gl_Position=projectionMatrix*p;}',
-              fragmentShader:
-                'uniform vec3 tint;uniform float alpha;varying vec3 n,v;void main(){float f=max(0.,dot(normalize(n),normalize(v)));gl_FragColor=vec4(mix(tint,vec3(1.,.96,.78),pow(f,5.)),alpha*pow(f,1.3));\n#include <colorspace_fragment>\n}',
-            })
-          )
-        )
-      );
     const shell = new T.CylinderGeometry(0.07, 0.07, 0.6, 8).rotateX(Math.PI / 2),
       shellMat = new T.MeshStandardMaterial({ color: 0x6d6a3a });
     for (let i = 0; i < 3; i++) this.rockets.push(this.hidden(new T.Mesh(shell, shellMat)));
@@ -520,6 +474,17 @@ export class StreetFx {
     this.pack.position.copy(REST[at.chest]).negate();
     rig.flesh[at.chest].add(this.pack);
   }
+  /** End of the barrel in the world and where it points, or null with empty hands. */
+  muzzle(): Muzzle | null {
+    const far = muzzle[this.held];
+    if (far === undefined || !this.hand.parent) return null;
+    this.hand.updateWorldMatrix(true, false);
+    const m = this.hand.matrixWorld;
+    _tip.set(0, far, 0.09).applyMatrix4(m);
+    _way.set(0, -1, 0).transformDirection(m);
+    return { x: _tip.x, y: _tip.y, z: _tip.z, dx: _way.x, dy: _way.y, dz: _way.z };
+  }
+  private held = 'fists';
   update(sim: WorldSimState, dt: number, camera: T.Camera, wind: number) {
     const a = sim.street.arms,
       p = sim.player,
@@ -530,60 +495,19 @@ export class StreetFx {
     const holder = this.hands[p.inVehicleId ? 1 : 0];
     if (holder && this.hand.parent !== holder) holder.add(this.hand);
     for (const [id, mesh] of Object.entries(this.weapons)) mesh.visible = drawn && a.held === id;
-    this.flash.visible = a.flash > 0 && drawn;
-    if (this.flash.visible) {
-      this.flash.position.set(0, muzzle[a.held] ?? -0.3, 0.09);
-      this.flash.rotation.y = a.flash * 90;
-      this.flash.scale.setScalar(a.held === 'shotgun' ? 1.7 : 1);
-    }
+    this.held = a.held;
     this.pack.visible = f.jetpack && !p.inVehicleId;
-    if (this.pack.visible && p.y > 0.2) {
-      const s = Math.sin(p.yaw),
-        c = Math.cos(p.yaw);
-      for (const side of [-0.13, 0.13])
-        this.spawn(
-          p.x - s * 0.36 + c * side,
-          p.y + 0.84,
-          p.z - c * 0.36 - s * side,
-          (Math.random() - 0.5) * 0.8,
-          -7,
-          (Math.random() - 0.5) * 0.8,
-          0.24,
-          0.2,
-          Math.random() > 0.4 ? 0x5ac8ff : 0xffb545
-        );
-    }
     this.canopy.visible = f.canopy;
     if (f.canopy) {
       this.canopy.position.set(p.x, p.y, p.z);
       this.canopy.rotation.set(0.12, p.yaw, Math.sin(sim.elapsedTime * 1.7) * 0.07);
     }
-    this.tracers.forEach((m, i) => {
-      const t = a.tracers[a.tracers.length - 1 - i];
-      m.visible = !!t;
-      if (!t) return;
-      m.position.set(t.x, t.y, t.z);
-      m.lookAt(t.tx, t.ty, t.tz);
-      m.scale.z = Math.max(0.1, Math.hypot(t.tx - t.x, t.ty - t.y, t.tz - t.z));
-    });
-    this.blasts.forEach((m, i) => {
-      const b = a.blasts[a.blasts.length - 1 - i];
-      m.visible = !!b;
-      if (!b) return;
-      const k = b.age / 0.75;
-      m.position.set(b.x, b.y + k * 1.6, b.z);
-      m.scale.setScalar(b.size * (0.2 + 0.55 * Math.sqrt(k)));
-      const { alpha, tint } = (m.material as T.ShaderMaterial).uniforms;
-      alpha.value = (1 - k) ** 1.2;
-      tint.value.setHex(k < 0.18 ? 0xfff3c4 : k < 0.45 ? 0xffa132 : 0x9a4a22);
-    });
     this.rockets.forEach((m, i) => {
       const r = a.rockets[i];
       m.visible = !!r;
       if (!r) return;
       m.position.set(r.x, r.y, r.z);
       m.lookAt(r.x + r.dx, r.y + r.dy, r.z + r.dz);
-      this.spawn(r.x - r.dx, r.y, r.z - r.dz, -r.dx * 3, 0.5, -r.dz * 3, 0.5, 0.5, 0xcfc8bc);
     });
     const mark = a.target ? sim.npcs.find((n) => n.id === a.target) : undefined;
     this.lock.visible = !!mark && !mark.isDead;
@@ -593,46 +517,8 @@ export class StreetFx {
       this.lock.rotation.y = sim.elapsedTime * 3;
       (this.lock.material as T.MeshBasicMaterial).color.setHSL(life * 0.33, 0.9, 0.5);
     }
-    this.fires(sim, dt, camera);
     this.places(sim, camera);
     this.sky(sim, dt, camera, wind);
-  }
-  private fires(sim: WorldSimState, dt: number, camera: T.Camera) {
-    this.smokeIn -= dt;
-    if (this.smokeIn > 0) return;
-    this.smokeIn = 0.045;
-    for (const v of sim.vehicles) {
-      const hurt = v.hp / v.maxHp;
-      if ((v.burn === undefined && !v.wreck && hurt > 0.4) || (v.wreck && v.wreck.age > 14)) continue;
-      if ((v.x - camera.position.x) ** 2 + (v.z - camera.position.z) ** 2 > 90 ** 2) continue;
-      const s = Math.sin(v.yaw) * 1.4,
-        c = Math.cos(v.yaw) * 1.4,
-        j = () => (Math.random() - 0.5) * 0.9;
-      const burning = v.burn !== undefined || !!v.wreck;
-      if (burning)
-        this.spawn(
-          v.x + s + j(),
-          v.y + 0.9,
-          v.z + c + j(),
-          j(),
-          2.6 + Math.random() * 2,
-          j(),
-          0.95,
-          0.45,
-          Math.random() > 0.45 ? 0xff8a1f : 0xffc845
-        );
-      this.spawn(
-        v.x + s + j(),
-        v.y + 1.1,
-        v.z + c + j(),
-        j() + 0.6,
-        2.4,
-        j(),
-        burning ? 1.5 : 0.7,
-        1,
-        burning ? 0x2a2a2c : 0x8c8c8c
-      );
-    }
   }
   private places(sim: WorldSimState, camera: T.Camera) {
     const m = sim.street.market;
@@ -656,22 +542,6 @@ export class StreetFx {
         tag.mine = own;
         tag.plane.material = own ? this.ours : this.rival[TAGS.indexOf(t) % 2];
       }
-    }
-    if (m.spraying) {
-      const t = TAGS.find((q) => q.id === m.spraying!.id)!,
-        p = sim.player,
-        w = (Math.random() - 0.5) * 2.6;
-      this.spawn(
-        p.x + Math.sin(p.yaw) * 0.7,
-        1.4,
-        p.z + Math.cos(p.yaw) * 0.7,
-        (t.x + Math.cos(t.yaw) * w - p.x) * 3,
-        (Math.random() - 0.3) * 2,
-        (t.z - Math.sin(t.yaw) * w - p.z) * 3,
-        0.3,
-        0.32,
-        0x45d06f
-      );
     }
   }
   private sky(sim: WorldSimState, dt: number, camera: T.Camera, wind: number) {

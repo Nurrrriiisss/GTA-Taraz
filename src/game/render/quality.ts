@@ -1,5 +1,5 @@
 // Graphics tiers and the frame budget they have to fit in.
-export type Level = 'low' | 'medium' | 'high';
+export type Level = 'low' | 'medium' | 'high' | 'ultra';
 export type Choice = Level | 'auto';
 export interface Tier {
   /** Multisampling of the scene buffer. Tiers without it smooth edges in the last pass. */
@@ -108,12 +108,37 @@ export const TIERS: Record<Level, Tier> = {
     pixelRatio: 2,
     megapixels: 3.7,
   },
+  // For strong graphics cards. It is only ever chosen by hand.
+  ultra: {
+    samples: 4,
+    wide: true,
+    detailMap: 1024,
+    shadow: 3072,
+    shadowReach: 56,
+    soft: true,
+    farShadow: 2048,
+    farReach: 260,
+    ao: 16,
+    bloom: true,
+    fog: 20,
+    mirror: 0.66,
+    wetMirror: true,
+    grass: 20000,
+    people: { most: 18, reach: 30 },
+    range: 480,
+    horizon: 2800,
+    detail: 320,
+    leaves: 200,
+    pixelRatio: 2,
+    megapixels: 6.2,
+  },
 };
 /** 60 frames a second leave 16.7 ms. The dev overlay turns red past these counts. */
 export const BUDGET = { frameMs: 16.7, drawCalls: 700, triangles: 1_500_000 } as const;
 
 const KEY = 'taraz-graphics';
-const isChoice = (v: unknown): v is Choice => v === 'auto' || v === 'low' || v === 'medium' || v === 'high';
+const ORDER: Level[] = ['low', 'medium', 'high', 'ultra'];
+const isChoice = (v: unknown): v is Choice => v === 'auto' || ORDER.includes(v as Level);
 /** `?gfx=high` wins over the saved choice, which is handy for tests and screenshots. */
 export function readChoice(query: string, saved: string | null): Choice {
   const asked = new URLSearchParams(query).get('gfx');
@@ -126,8 +151,7 @@ export function resolveLevel(choice: Choice, gpu: string, software: boolean, tou
   if (touch || /Mali|Adreno|PowerVR|Intel(?!.*Arc)|Radeon(\(TM\))? (Vega|Graphics)/i.test(gpu)) return 'medium';
   return 'high';
 }
-export const lowerLevel = (level: Level): Level | null =>
-  level === 'high' ? 'medium' : level === 'medium' ? 'low' : null;
+export const lowerLevel = (level: Level): Level | null => ORDER[ORDER.indexOf(level) - 1] ?? null;
 
 export function loadChoice(): Choice {
   try {

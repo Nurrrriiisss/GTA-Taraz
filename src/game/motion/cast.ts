@@ -166,7 +166,7 @@ export class Cast {
     if (excited) rig.emotionSprite.position.set(0, 2.94 + Math.sin(sim.elapsedTime * 7) * 0.06, 0);
   }
 
-  /** Pistols of the police and of the crews, with muzzle flash and the trace of the shot. */
+  /** Pistols of the police and of the crews. What comes out of them is made in vfx/guns.ts. */
   private gear(rig: CharacterVisualRig, n: NpcState, sim: WorldSimState, down: boolean) {
     const kit = rig.service;
     if (!kit) return;
@@ -174,15 +174,8 @@ export class Cast {
       o = n.officer;
     if (g) {
       kit.gun.visible = !down && (g.hostile || g.war);
-      kit.flash.visible = kit.gun.visible && g.flash > 0;
-      kit.trace.visible = false;
       return;
     }
     kit.gun.visible = !!o && !down && sim.wantedLevel >= 2 && !o.grabbing && !o.emerging;
-    kit.flash.visible = kit.trace.visible = kit.gun.visible && !!o?.flash;
-    if (o && kit.trace.visible) {
-      kit.trace.scale.z = Math.max(0.1, Math.hypot(o.shot.x - n.x, o.shot.z - n.z) - 0.8);
-      kit.trace.rotation.x = 0.34 / kit.trace.scale.z;
-    }
   }
 }

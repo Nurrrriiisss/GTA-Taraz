@@ -1,3 +1,4 @@
+import { gearAt } from './drivetrain';
 import { cabOf, onCar, placesOf } from './bodywork';
 import { BAIL_SPEED, heldByPlayer, startEntering, startLeaving, stepBoarding } from './boarding';
 import { placeAt } from './landmarks';
@@ -2402,12 +2403,7 @@ export function buildHudSnapshot(sim: WorldSimState): HudSnapshot {
     const fz = Math.cos(car.yaw);
     const fwd = car.vx * fx + car.vz * fz;
     if (fwd < -0.6) gear = 'R';
-    else if (speedKmh < 3) gear = '1';
-    else if (speedKmh < 32) gear = '1';
-    else if (speedKmh < 62) gear = '2';
-    else if (speedKmh < 94) gear = '3';
-    else if (speedKmh < 122) gear = '4';
-    else gear = '5';
+    else gear = String(gearAt(speedKmh));
   }
 
   let nearbyVehiclePrompt: string | null = null;

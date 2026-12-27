@@ -36,22 +36,25 @@ const HOLDS: Partial<Record<WeaponId, Hold>> = {
 };
 
 const X = new Vector3(1, 0, 0),
+  Y = new Vector3(0, 1, 0),
+  _turn = new Quaternion(),
   _place = new Vector3(),
   _side = new Vector3(),
   _dir = new Vector3(),
   _up = new Vector3(),
   _palm = new Quaternion();
-/** Sights up: the barrel points straight ahead of the figure, `pitch` radians upwards. */
-export function raise(a: Actor, weapon: WeaponId, pitch: number, weight: number, kick = 0) {
+/** Sights up: the barrel points straight ahead of the figure, `pitch` radians upwards and `turn` to the left. */
+export function raise(a: Actor, weapon: WeaponId, pitch: number, weight: number, kick = 0, turn = 0) {
   const hold = HOLDS[weapon] ?? PISTOL,
     eye = a.frame.pos[at.head];
-  _dir.set(0, Math.sin(pitch), Math.cos(pitch));
-  _up.set(0, Math.cos(pitch), -Math.sin(pitch));
+  _dir.set(Math.cos(pitch) * Math.sin(turn), Math.sin(pitch), Math.cos(pitch) * Math.cos(turn));
+  _up.set(-Math.sin(pitch) * Math.sin(turn), Math.cos(pitch), -Math.sin(pitch) * Math.cos(turn));
   _place
     .set(hold.x, eye.y + 0.1, eye.z * 0.4)
     .addScaledVector(_dir, hold.far - kick)
     .addScaledVector(_up, hold.up);
   _palm.setFromAxisAngle(X, -(Math.PI / 2 + pitch));
+  if (turn) _palm.premultiply(_turn.setFromAxisAngle(Y, turn));
   a.hold(0, _place, weight, hold.flare, _palm);
   _side.copy(_place).addScaledVector(_dir, hold.grip).addScaledVector(_up, hold.under);
   _side.x += hold.over;
@@ -73,8 +76,6 @@ export function sling(a: Actor, weapon: WeaponId, weight: number) {
   _side.y -= 0.03;
   a.hold(1, _side, weight, 30);
 }
-const _turn = new Quaternion(),
-  Y = new Vector3(0, 1, 0);
 /** The left arm out of the window of a car, or free on a bike, towards `yaw` seen from the vehicle. */
 export function lean(a: Actor, weapon: WeaponId, cab: Cab | null, yaw: number, recoil: number, weight: number) {
   const { frame } = a,

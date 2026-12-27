@@ -175,9 +175,52 @@ export function buildCity(stage: Stage, textures: ProceduralTextureSet): City {
   return { obstacles, blocks: homes.blocks, train, collectibles, pickups, safehouse, race };
 }
 
+/**
+ * Cut a flat shape into squares. Triangles that are kilometres long lose their precision close to the
+ * camera: as soon as it tilts a little, the ground would show through the streets that lie on it.
+ */
+export function cutUp(flat: T.BufferGeometry, cell = 240) {
+  const at = flat.attributes.position,
+    index = flat.index!,
+    out: number[] = [];
+  type Corner = [number, number];
+  /** What is left of a convex outline on one side of a line across axis `k`. */
+  const clip = (ring: Corner[], k: 0 | 1, line: number, above: boolean) => {
+    const kept: Corner[] = [],
+      inside = (p: Corner) => (above ? p[k] >= line : p[k] <= line);
+    ring.forEach((p, i) => {
+      const q = ring[(i + 1) % ring.length];
+      if (inside(p)) kept.push(p);
+      if (inside(p) !== inside(q)) {
+        const t = (line - p[k]) / (q[k] - p[k]);
+        kept.push(k ? [p[0] + (q[0] - p[0]) * t, line] : [line, p[1] + (q[1] - p[1]) * t]);
+      }
+    });
+    return kept;
+  };
+  for (let i = 0; i < index.count; i += 3) {
+    const tri = [0, 1, 2].map((j): Corner => [at.getX(index.getX(i + j)), at.getY(index.getX(i + j))]),
+      from = (k: 0 | 1) => Math.floor(Math.min(...tri.map((p) => p[k])) / cell),
+      to = (k: 0 | 1) => Math.ceil(Math.max(...tri.map((p) => p[k])) / cell);
+    for (let a = from(0); a < to(0); a++) {
+      const column = clip(clip(tri, 0, a * cell, true), 0, (a + 1) * cell, false);
+      if (column.length < 3) continue;
+      for (let b = from(1); b < to(1); b++) {
+        const piece = clip(clip(column, 1, b * cell, true), 1, (b + 1) * cell, false);
+        for (let j = 2; j < piece.length; j++) for (const p of [piece[0], piece[j - 1], piece[j]]) out.push(p[0], p[1], 0);
+      }
+    }
+  }
+  flat.dispose();
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.Float32BufferAttribute(out, 3));
+  g.setAttribute('normal', new T.Float32BufferAttribute(out.map((_, i) => (i % 3 === 2 ? 1 : 0)), 3));
+  return g;
+}
+
 /** The steppe, and the ground of the city on both sides of the river. */
 function terrain({ scenery, surfaces }: Stage) {
-  const steppe = new T.Mesh(new T.PlaneGeometry(9000, 9000).rotateX(-Math.PI / 2), surfaces.ground);
+  const steppe = new T.Mesh(new T.PlaneGeometry(9000, 9000, 30, 30).rotateX(-Math.PI / 2), surfaces.ground);
   // Well below the river. A plane this large is too imprecise to sit just under the water.
   steppe.position.y = -0.9;
   const west = new T.Shape(),
@@ -194,7 +237,7 @@ function terrain({ scenery, surfaces }: Stage) {
   for (const p of [...bank].reverse()) east.lineTo(p.x + half, -p.z);
   east.closePath();
   const slabs = [west, east].map((shape) => {
-    const m = new T.Mesh(new T.ShapeGeometry(shape).rotateX(-Math.PI / 2), surfaces.ground);
+    const m = new T.Mesh(cutUp(new T.ShapeGeometry(shape)).rotateX(-Math.PI / 2), surfaces.ground);
     m.position.y = -0.06;
     return m;
   });

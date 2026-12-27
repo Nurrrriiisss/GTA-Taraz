@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { cabOf, panesOf, profiles, sillOf, type Cab } from './bodywork';
+import { cabOf, panesOf, pipesOf, profiles, sillOf, type Cab, type Pipe } from './bodywork';
 import { Sculpt, type P } from './sculpt';
 import type { VehicleHandlingSpec } from './types';
 export { wheelRadius } from './bodywork';
@@ -94,6 +94,16 @@ function wheel(r: number, side: number, sports: boolean, heavy: boolean) {
     shape.tri(heavy ? steel : iron, [side * depth * 1.16, 0, 0], hub(i), hub(i + 1));
   }
   return shape.geometry();
+}
+
+/** The end of an exhaust: a chrome tube, dark inside. */
+function tailpipe(b: Sculpt, { x, y, z, r }: Pipe, long: number) {
+  const n = 7,
+    at = (k: number, radius: number, dz: number): P => [x + Math.cos((k * TAU) / n) * radius, y + Math.sin((k * TAU) / n) * radius, z + dz];
+  for (let i = 0; i < n; i++) {
+    b.quad(chrome, at(i, r, long), at(i + 1, r, long), at(i + 1, r, 0), at(i, r, 0));
+    b.tri(0x0b0b0d, [x, y, z + 0.02], at(i, r, 0), at(i + 1, r, 0));
+  }
 }
 
 // Printed enamel plates, bus destination displays and service liveries use local canvases.
@@ -569,12 +579,12 @@ export function buildVehicleMesh(
     tails.box(white, s * W * 0.68, yRear + 0.018, -L - 0.043, W * 0.391, 0.068, 0.032);
     tails.box(white, s * W * 0.82, yRear - 0.021, -L - 0.045, 0.051, 0.112, 0.034);
     trim.box(chrome, s * W * 0.6, yRear - 0.048, -L - 0.046, W * 0.21, 0.024, 0.02);
-    if (sports || suv) trim.box(steel, s * 0.644, sill + 0.043, -L - 0.032, 0.16, 0.083, 0.078);
     if (sports) {
       trim.box(black, s * W * 0.653, sill + 0.206, L + 0.028, 0.29, 0.158, 0.042);
       trim.box(spec.accentColor, s * W * 0.647, sill + 0.01, L + 0.049, 0.43, 0.021, 0.063);
     }
   }
+  for (const p of pipesOf(id)) tailpipe(trim, p, sports || bus ? 0.16 : 0.13);
   // Model-specific silhouettes, fittings and hand-painted livery geometry.
   if (suv || van)
     for (const s of [-1, 1]) {
@@ -954,6 +964,7 @@ function buildTwoWheeler(spec: VehicleHandlingSpec, castShadows: boolean): Vehic
     for (let i = 0; i < 4; i++) trim.box(steel, 0, 0.35 + i * 0.07, 0.03, 0.28, 0.018, 0.4);
     trim.box(chrome, 0.17, 0.36, -0.42, 0.09, 0.1, 0.62, 0.12);
     trim.box(black, 0, 0.42, -0.42, 0.07, 0.07, 0.62, 0.16);
+    for (const p of pipesOf(spec.id)) tailpipe(trim, p, 0.05);
     for (const s of [-1, 1]) trim.box(chrome, s * 0.09, 0.66, 0.6, 0.04, 0.74, 0.04, -0.34);
     trim.box(black, 0, 1.02, 0.4, 0.66, 0.035, 0.035);
     for (const s of [-1, 1]) {

@@ -8,7 +8,7 @@ import type { NpcAppearanceId } from './types';
 export type FaceMood = 'happy' | 'cheerful' | 'calm';
 
 export interface CharacterVisualRig {
-  service?: { gun: THREE.Group; flash: THREE.Mesh; trace: THREE.Mesh };
+  service?: { gun: THREE.Group };
   /** Colour of the bare skin. */
   skin: number;
   root: THREE.Group;
@@ -1006,20 +1006,8 @@ export function buildNpcCharacterMesh(
     box(gun, 0.071, 0.23, 0.085, 0, -0.055, 0.071, 0x242535);
     box(gun, 0.066, 0.092, 0.127, 0, 0.012, -0.013, 0x12111f);
     rig.bones[at.handR].add(gun);
-    const flash = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.145),
-      new THREE.MeshBasicMaterial({ color: 0xffdc63, toneMapped: false })
-    );
-    flash.position.set(0, -0.243, 0.068);
-    gun.add(flash);
-    const trace = new THREE.Mesh(
-      new THREE.BoxGeometry(0.026, 0.026, 1).translate(0, 0, 0.5),
-      new THREE.MeshBasicMaterial({ color: 0xffeb8b, transparent: true, opacity: 0.85, toneMapped: false })
-    );
-    trace.position.set(-0.124, 1.37, 0.8);
-    rig.root.add(trace);
-    gun.visible = flash.visible = trace.visible = false;
-    rig.service = { gun, flash, trace };
+    gun.visible = false;
+    rig.service = { gun };
   }
   return rig;
 }

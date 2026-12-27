@@ -37,6 +37,7 @@ import { plain, type Style } from './gaits';
 import { Idle } from './idle';
 import { Machine, type Action } from './machine';
 import { CROUCH, DROP, FLAIL, HANG, LAND, LAND_HARD, LEAP, LEAP_LEFT, RISE } from './poses';
+import { Recoil } from './recoil';
 import { Bounce, Spring, Turning } from './settle';
 import { blend, C, LIMBS, M, row, TORSO } from './sheet';
 import { OUT, SIDES, UPPER } from './skeleton';
@@ -434,6 +435,7 @@ export class PlayerMotion {
     const p = sim.player,
       a = this.actor,
       f = footingOf(p);
+    this.shock.update(sim.street.arms.held, sim.street.arms.recoil, dt);
     const back = !!p.isSprinting && p.vx * Math.sin(p.yaw) + p.vz * Math.cos(p.yaw) < -1.5;
     // Sprinting backwards is running the other way: he turns round and comes towards the camera.
     const away = !!p.isSprinting && this.pressedBack(sim, back);
@@ -529,8 +531,10 @@ export class PlayerMotion {
       holdWheel(a, v, this.driving);
       if (pull > 0.02 && v.specId !== 'city_bus') holdDoor(a, cabOf(v.specId), 1, this.doorOpen, 'inside', pull);
     }
-    if (aim > 0.02) lean(a, arms.held, doing === 'drive' ? cabOf(v.specId) : null, look, arms.recoil, aim);
+    if (aim > 0.02) lean(a, arms.held, doing === 'drive' ? cabOf(v.specId) : null, look, this.shock.rise * 9, aim);
   }
+  /** Where the last shots have pushed the gun and the body. */
+  readonly shock = new Recoil();
   /** Openness of the driver's door as the engine shows it, 0 to 1. */
   doorOpen = 0;
   /** After getting out: a push with the left hand, following the edge of the door. */
@@ -649,6 +653,19 @@ export class PlayerMotion {
       blend(r, sample(SPRAY, this.beat, this.spare), 1, TORSO);
     }
     a.layer('spray', sim.street.market.spraying ? 'on' : '', 0.18, UPPER);
+    if (Math.abs(this.shock.body) > 0.01) {
+      // The shot goes through the shoulder into the trunk. The hands stay with the gun.
+      const k = this.shock.body * up,
+        right = LIMBS[0];
+      r[C.chestPitch] -= k * 0.55;
+      r[C.chestYaw] -= k * 0.8;
+      r[C.spinePitch] -= k * 0.4;
+      r[C.spineYaw] -= k * 0.35;
+      r[C.neckPitch] += k * 0.55;
+      r[C.headPitch] += k * 0.25;
+      r[right + M.push] -= k * 1.5;
+      r[right + M.lift] += k * 0.9;
+    }
     this.strike(sim);
     this.slip(sim);
     this.recoil(sim);
@@ -761,7 +778,7 @@ export class PlayerMotion {
         big = LONG.has(this.inHand) && this.inHand !== 'smg',
         room = clearAhead(sim, x, z, yaw, 1.3) - (big ? 1.2 : 0.8);
       const back = this.wall.to(clamp(-room, 0, big ? 0.24 : 0.3), dt);
-      raise(a, this.inHand, arms.pitch + arms.recoil * 0.07 + back * 1.1, up * grasp, arms.recoil * 0.035 + back);
+      raise(a, this.inHand, arms.pitch + this.shock.rise + back * 1.1, up * grasp, this.shock.back + back, this.shock.turn);
     }
     if (long > 0.02) sling(a, this.carried, long);
   }

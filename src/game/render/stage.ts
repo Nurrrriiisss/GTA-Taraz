@@ -1,12 +1,12 @@
 import * as T from 'three';
 import { WEATHER, type WeatherKind } from '../weather';
-import { air, airUniforms, BLACK, installAtmosphere, OPEN } from './atmosphere';
+import { air, airUniforms, BLACK, BULBS, installAtmosphere, OPEN } from './atmosphere';
 import { Baker } from './bake';
 import { Districts, Scenery } from './districts';
 import { bakeLand, landTexture, planTexture } from './land';
 import { Mirror } from './mirror';
 import { blankLook, lookAt } from './palette';
-import { Post, type Lens } from './post';
+import { Post, type Lens, type Overlay } from './post';
 import type { Tier } from './quality';
 import { WATER_LEVEL } from './river';
 import { LIGHTS, STATIC, SunShadows } from './shadows';
@@ -37,12 +37,15 @@ export class Stage {
   readonly districts = new Districts();
   readonly scenery: Scenery;
   readonly surfaces: Surfaces;
-  readonly smokeLight = new T.Color(1, 1, 1);
   readonly post: Post;
   readonly sky: SilkSky;
   /** Hidden in reflections: grass, sparks and other things too small to matter there. */
   readonly unmirrored: T.Object3D[] = [];
   readonly river: T.Mesh[] = [];
+  /** Fire, smoke and sparks, if there are any. */
+  overlay: (Overlay & { mirrored: boolean; seenInMirror: (on: boolean) => void }) | null = null;
+  /** Haze between the eye and a particle: thickness and colour. */
+  readonly between = { uFogInfo: { value: new T.Vector3() }, uFogColor: { value: new T.Color() } };
   private moonDir = new T.Vector3(0.4, 0.6, -0.5).normalize();
   /** Direction of whichever of the two lights the city now. */
   private keyDir = new T.Vector3(0, 1, 0);
@@ -155,7 +158,7 @@ export class Stage {
   warm(camera: T.Camera) {
     // Reflections first: a material with a sky to reflect is another program than one without.
     this.reflectSky();
-    return this.post.warm(this.scene, camera);
+    return this.post.warm(this.scene, camera, this.overlay ?? undefined);
   }
   private reflectSky() {
     const sky = this.probe.update(`${Math.round(this.hours * 4)}/${Math.round(this.storm * 4)}`, this.look);
@@ -201,10 +204,6 @@ export class Stage {
     if (storm > 0) this.haze.lerp(_c.setHex(w.tint).multiplyScalar(0.05 + day * 0.72), storm * 0.85);
     (this.scene.background as T.Color).copy(this.haze);
     this.scene.fog!.color.copy(this.haze);
-    this.smokeLight
-      .copy(this.hemi.color)
-      .multiplyScalar(this.hemi.intensity * 0.6)
-      .add(_c.copy(this.sun.color).multiplyScalar(this.sun.intensity * 0.22));
     this.night.value = look.night;
     air.set(
       look.night,
@@ -220,23 +219,15 @@ export class Stage {
     // Moonlight is too faint to tell cloud shadows apart.
     this.shade = 0.62 * (1 - storm) * day;
   }
-  private flashes = [0, 1].map(() => ({ at: new T.Vector4(), color: new T.Color(), until: 0, life: 1 }));
-  /** Something burns for a moment: slot 0 for explosions, slot 1 for the muzzle of a gun. */
-  flash(slot: 0 | 1, x: number, y: number, z: number, reach: number, color: [number, number, number], seconds: number) {
-    const f = this.flashes[slot];
-    f.at.set(x, y, z, reach);
-    f.color.setRGB(...color);
-    f.life = seconds;
-    f.until = performance.now() + seconds * 1000;
-  }
-  private burn() {
+  /** Lamps under the ceiling of the hall we are in. The rest of the list is free for fire. */
+  private ceiling = 0;
+  /**
+   * Light of fire, blasts and shots. `write` fills the lists of lamps from the given place on and
+   * returns how many are lit then.
+   */
+  shine(write: (at: T.Vector4[], color: T.Color[], from: number) => number) {
     const u = airUniforms;
-    this.flashes.forEach((f, i) => {
-      const left = (f.until - performance.now()) / 1000 / f.life;
-      if (left <= 0) return;
-      u.uBulb.value[i].copy(f.at);
-      u.uBulbColor.value[i].copy(f.color).multiplyScalar(left * left);
-    });
+    u.uBulbs.value = Math.min(BULBS, write(u.uBulb.value, u.uBulbColor.value, this.ceiling));
   }
   /** Inside a hall the open sky is shut out, and two ceiling lamps follow the visitor. */
   indoors(
@@ -248,8 +239,7 @@ export class Stage {
       lamps = u.uBulb.value;
     if (!room) {
       if (a.w < 1) a.w = 1;
-      lamps[0].w = lamps[1].w = 0;
-      this.burn();
+      u.uBulbs.value = this.ceiling = 0;
       return;
     }
     a.set(room.x, room.h / 2, room.z, 0.85);
@@ -261,7 +251,7 @@ export class Stage {
       lamps[i].set(at.x + c * out, room.h - 0.9, at.z - s * out, 17);
       u.uBulbColor.value[i].setRGB(30, 25, 19);
     });
-    this.burn();
+    u.uBulbs.value = this.ceiling = 2;
   }
   /** Light level for things that are painted without lighting, such as faces. */
   get brightness() {
@@ -300,7 +290,10 @@ export class Stage {
     this.shadows.update(this.scene, focus, this.keyDir, this.districts.show);
     this.tally(this.shadows);
     this.reflect(shot);
-    const near = this.sun.shadow.map?.depthTexture ?? null;
+    const near = this.sun.shadow.map?.depthTexture ?? null,
+      mist = T.MathUtils.lerp(this.look.mist, MIST[this.weather], storm) * (shot.indoors ? 0.4 : 1);
+    this.between.uFogInfo.value.set((this.scene.fog as T.FogExp2).density, mist * 0.75, 0);
+    this.between.uFogColor.value.copy(this.haze);
     this.post.render({
       scene: this.scene,
       camera,
@@ -308,7 +301,7 @@ export class Stage {
       sun: this.sunDir,
       cover: storm,
       time: this.time,
-      mist: T.MathUtils.lerp(this.look.mist, MIST[this.weather], storm) * (shot.indoors ? 0.4 : 1),
+      mist,
       thinning: 0.03 - 0.012 * storm,
       shadow: tier.shadow ? near : null,
       speed: shot.speed ?? 0,
@@ -316,6 +309,7 @@ export class Stage {
       film: shot.film,
       // An eye gets used to a room.
       gain: shot.indoors ? 1.3 : 1,
+      overlay: shot.film ? null : this.overlay,
     });
     u.uMirrorInfo.value.z = u.uMirrorInfo.value.w = 0;
     this.scene.matrixWorldAutoUpdate = true;
@@ -351,7 +345,8 @@ export class Stage {
     info.z = info.w = 0;
     const hidden = [...this.unmirrored, ...this.river].filter((o) => o.visible);
     for (const o of hidden) o.visible = false;
-    const picture = this.mirror.render(this.scene, shot.camera, level);
+    const fx = this.overlay?.mirrored && this.overlay.shown ? this.overlay : null,
+      picture = this.mirror.render(this.scene, shot.camera, level, fx);
     for (const o of hidden) o.visible = true;
     airUniforms.uMirror.value = picture ?? BLACK;
     info.z = wet ? 1 : 0;

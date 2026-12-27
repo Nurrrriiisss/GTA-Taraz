@@ -418,6 +418,15 @@ export interface SimEvent {
   x: number;
   z: number;
   intensity: number;
+  /** Blasts: how large they look, 1 is a car, and the paint of the car that blew up. */
+  size?: number;
+  paint?: number;
+  /** Bullets: what was struck, which way its surface faces, and on which car it is. */
+  surface?: import('./surfaces').Surface;
+  nx?: number;
+  ny?: number;
+  nz?: number;
+  car?: string;
 }
 
 export interface HudSnapshot {

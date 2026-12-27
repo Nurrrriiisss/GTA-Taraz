@@ -18,6 +18,17 @@ export interface Lens {
   focus: number;
   blur: number;
 }
+/** Fire, smoke and sparks. They are drawn into a picture of their own, see vfx/manager.ts. */
+export interface Overlay {
+  scene: T.Scene;
+  /** Cards that write by how much hot air moves the picture behind it. */
+  bend: T.Scene;
+  /** Size of that picture relative to the scene. */
+  scale: number;
+  /** Whether there is anything to see now. */
+  shown: boolean;
+  bends: boolean;
+}
 export interface Picture {
   scene: T.Scene;
   camera: T.PerspectiveCamera;
@@ -37,6 +48,7 @@ export interface Picture {
   film?: Lens | null;
   /** Exposure in multiples of the hour. */
   gain?: number;
+  overlay?: Overlay | null;
 }
 
 export class Post {
@@ -49,6 +61,10 @@ export class Post {
   private softA: T.WebGLRenderTarget;
   private softB: T.WebGLRenderTarget;
   private flatPicture: T.WebGLRenderTarget;
+  private layer: T.WebGLRenderTarget;
+  private hazeMap: T.WebGLRenderTarget;
+  /** Frames since the two above were last used. Then their memory is given back. */
+  private unused = 0;
   private mips: T.WebGLRenderTarget[] = [];
   private quad = new T.Mesh(new T.PlaneGeometry(2, 2));
   private flat = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -59,6 +75,18 @@ export class Post {
   private depth = { value: null as T.Texture | null };
   private toWorld = { value: new T.Matrix4() };
   private before = { value: new T.Matrix4() };
+  private nearShadow = { value: OPEN as T.Texture };
+  private shaded = { value: 0 };
+  private texel = { value: new T.Vector2(1, 1) };
+  /** What the shaders of the particles need to know about the picture they are laid over. */
+  readonly eyes = {
+    depth: this.depth,
+    range: this.range,
+    uTexel: this.texel,
+    uNearShadow: this.nearShadow,
+    uShaded: this.shaded,
+    uSoft: { value: 1 },
+  };
   private readonly float: boolean;
   private aoPass: T.ShaderMaterial;
   private blurPass: T.ShaderMaterial;
@@ -104,6 +132,8 @@ export class Post {
     this.fogC = wide();
     this.softA = wide();
     this.softB = wide();
+    this.layer = wide();
+    this.hazeMap = wide();
     for (let i = 0; i < 5; i++) this.mips.push(new T.WebGLRenderTarget(4, 4, { ...this.colour(false), depthBuffer: false }));
     const pixel = (r: number, a = 255) => {
       const t = new T.DataTexture(new Uint8Array([r, r, r, a]), 1, 1);
@@ -179,9 +209,9 @@ export class Post {
         ...camera,
         ...airUniforms,
         uCamera: this.toWorld,
-        uNearShadow: { value: OPEN },
+        uNearShadow: this.nearShadow,
         uMist: { value: new T.Vector3() },
-        uShaded: { value: 0 },
+        uShaded: this.shaded,
       },
       /* glsl */ `${DEPTH}${PARS}
       uniform mat4 uCamera;uniform sampler2DShadow uNearShadow;uniform sampler2DShadow uFarShadow;
@@ -287,11 +317,19 @@ export class Post {
       { defines: { RADIUS: '17.' } }
     );
     this.downPass = pass(
-      { map: { value: null }, texel: { value: new T.Vector2() }, first: { value: 0 }, exposure: { value: 1 } },
-      /* glsl */ `uniform sampler2D map;uniform vec2 texel;uniform float first,exposure;
+      {
+        map: { value: null },
+        texel: { value: new T.Vector2() },
+        first: { value: 0 },
+        exposure: { value: 1 },
+        layer: { value: null },
+        uLayer: { value: 0 },
+      },
+      /* glsl */ `uniform sampler2D map,layer;uniform vec2 texel;uniform float first,exposure,uLayer;
       vec4 tap(vec2 o,float w){
         vec3 c=min(texture2D(map,v+o*texel).rgb,vec3(60.));
         if(first>.5){
+          if(uLayer>.5){vec4 f=texture2D(layer,v+o*texel);c=min(c*(1.-f.a)+f.rgb,vec3(60.));}
           // Only light past paper white blooms. The knee keeps sunlit plaster out.
           float l=max(c.r,max(c.g,c.b))*exposure,k=max(0.,l-1.15);
           c*=k*k/(k*k+.7*l+.001);
@@ -324,6 +362,10 @@ export class Post {
         bloom: { value: null },
         fog: { value: null },
         soft: { value: null },
+        layer: { value: null },
+        uLayer: { value: new T.Vector3() },
+        haze: { value: null },
+        uHaze: { value: 0 },
         texel: { value: new T.Vector2() },
         exposure: { value: 1 },
         glow: { value: 0 },
@@ -337,7 +379,7 @@ export class Post {
         toWorld: this.toWorld,
         before: this.before,
       },
-      /* glsl */ `${DEPTH}uniform sampler2D map,ao,bloom,fog,soft;uniform vec2 texel,speed;
+      /* glsl */ `${DEPTH}uniform sampler2D map,ao,bloom,fog,soft,layer,haze;uniform vec2 texel,speed;uniform vec3 uLayer;uniform float uHaze;
       uniform float exposure,glow,night,cover,time,film;uniform vec3 tint,sun;uniform mat4 toWorld,before;
       // ACES filmic tone mapping: the fit of the reference and output transforms by Stephen Hill.
       vec3 aces(vec3 c){
@@ -347,14 +389,32 @@ export class Post {
         c=(c*(c+.0245786)-.000090537)/(c*(.983729*c+.4329510)+.238081);
         return clamp(out_*c,0.,1.);
       }
+      /** The particles, z metres away or closer. */
+      vec4 particles(float z){
+        vec4 plain=texture2D(layer,v);
+        if(uLayer.z<1.5)return plain;
+        // Their picture is coarser. Along the outline of something in front it would bleed over the
+        // edge, so there only the neighbours count that looked at the same depth.
+        vec2 g=v/uLayer.xy-.5,f=fract(g),b=(floor(g)+.5)*uLayer.xy;vec4 sum=vec4(0.);float w=1e-4,lo=z,hi=z;
+        for(int i=0;i<4;i++){
+          vec2 o=vec2(i%2,i/2),q=b+o*uLayer.xy;float d=dist(q);
+          lo=min(lo,d);hi=max(hi,d);
+          float k=mix(1.-f.x,f.x,o.x)*mix(1.-f.y,f.y,o.y)/(.02+abs(d-z)/z);
+          sum+=texture2D(layer,q)*k;w+=k;
+        }
+        return hi-lo>.12*z?sum/w:plain;
+      }
       void main(){
         float z=dist(v);
-        vec3 c=texture2D(map,v).rgb;
+        vec2 at=v;
+        // Hot air and shock waves bend what lies behind them.
+        if(uHaze>.5)at+=texture2D(haze,v).rg;
+        vec3 c=texture2D(map,at).rgb;
         #ifdef SHARPEN
         {
           // Give back the crispness that drawing at a lower resolution takes away.
-          vec3 a=texture2D(map,v+vec2(texel.x,0.)).rgb,b=texture2D(map,v-vec2(texel.x,0.)).rgb,
-            d=texture2D(map,v+vec2(0.,texel.y)).rgb,e=texture2D(map,v-vec2(0.,texel.y)).rgb;
+          vec3 a=texture2D(map,at+vec2(texel.x,0.)).rgb,b=texture2D(map,at-vec2(texel.x,0.)).rgb,
+            d=texture2D(map,at+vec2(0.,texel.y)).rgb,e=texture2D(map,at-vec2(0.,texel.y)).rgb;
           vec3 lo=min(c,min(min(a,b),min(d,e))),hi=max(c,max(max(a,b),max(d,e)));
           c=clamp(c+(c*4.-a-b-d-e)*SHARPEN,lo,hi);
         }
@@ -382,6 +442,8 @@ export class Post {
         float towards=max(0.,dot(normalize(ray),sun));
         float dust=1.-exp(-max(0.,min(z,2200.)-200.)*.0011);
         c+=tint*pow(towards,8.)*.24*glow*dust*(1.-night)*(1.-cover)*(1.-sky*.8);
+        // Billows bring their own haze along. They come after it and before the lens.
+        if(uLayer.z>.5){vec4 fx=particles(z);c=c*(1.-fx.a)+fx.rgb;}
         c+=texture2D(bloom,v).rgb*(.17+.1*night);
         c=aces(c*exposure);
         float l=dot(c,vec3(.2126,.7152,.0722));
@@ -447,7 +509,7 @@ export class Post {
     if (this.tier.fog) part(this.fogC, 2);
     else off(this.fogC);
     this.mips.forEach((m, i) => (this.tier.bloom ? part(m, 2 ** (i + 2)) : off(m)));
-    for (const t of [this.softA, this.softB]) off(t);
+    for (const t of [this.softA, this.softB, this.layer, this.hazeMap]) off(t);
     if (this.tier.samples) off(this.flatPicture);
     else this.flatPicture.setSize(full.x, full.y);
     this.aoPass.uniforms.texel.value.set(1 / x, 1 / y);
@@ -474,7 +536,7 @@ export class Post {
     this.build();
   }
   /** Compile materials for the buffer they will be drawn into, without waiting for the result. */
-  warm(scene: T.Scene, camera: T.Camera) {
+  warm(scene: T.Scene, camera: T.Camera, overlay?: Overlay) {
     const r = this.renderer,
       last = this.tier.samples || !this.tier.bloom ? null : this.flatPicture;
     for (const [material, target, used] of [
@@ -492,6 +554,12 @@ export class Post {
       this.quad.material = material;
       r.setRenderTarget(target);
       r.compile(this.stage, this.flat);
+    }
+    if (overlay) {
+      r.setRenderTarget(this.layer);
+      r.compile(overlay.scene, camera);
+      r.setRenderTarget(this.hazeMap);
+      r.compile(overlay.bend, camera);
     }
     r.setRenderTarget(this.scene);
     const done = r.compileAsync(scene, camera);
@@ -519,6 +587,48 @@ export class Post {
       this.build();
     }
   }
+  /** Draw the particles. Their shaders read how deep the scene is, so it has to be finished. */
+  private overlay(o: Overlay | null | undefined, camera: T.PerspectiveCamera) {
+    const f = this.finish.uniforms,
+      d = this.downPass.uniforms;
+    f.uLayer.value.set(1, 1, 0);
+    f.uHaze.value = d.uLayer.value = 0;
+    f.layer.value = f.haze.value = d.layer.value = this.black;
+    if (!o || !(o.shown || o.bends)) {
+      // Nothing for ten seconds: free the memory.
+      if (this.layer.width > 1 && ++this.unused > 600) for (const t of [this.layer, this.hazeMap]) t.setSize(1, 1);
+      return;
+    }
+    this.unused = 0;
+    const r = this.renderer,
+      w = Math.max(1, Math.round(this.scene.width * o.scale)),
+      h = Math.max(1, Math.round(this.scene.height * o.scale)),
+      alpha = r.getClearAlpha();
+    r.getClearColor(this.clearColor);
+    r.setClearColor(0x000000, 0);
+    this.texel.value.set(1 / w, 1 / h);
+    const paint = (scene: T.Scene, target: T.WebGLRenderTarget) => {
+      if (target.width !== w || target.height !== h) target.setSize(w, h);
+      r.setRenderTarget(target);
+      r.clear();
+      r.render(scene, camera);
+      this.calls += r.info.render.calls;
+      this.triangles += r.info.render.triangles;
+    };
+    if (o.shown) {
+      paint(o.scene, this.layer);
+      f.layer.value = d.layer.value = this.layer.texture;
+      f.uLayer.value.set(1 / w, 1 / h, o.scale > 0.9 ? 1 : 2);
+      d.uLayer.value = 1;
+    }
+    if (o.bends && this.float) {
+      paint(o.bend, this.hazeMap);
+      f.haze.value = this.hazeMap.texture;
+      f.uHaze.value = 1;
+    }
+    r.setClearColor(this.clearColor, alpha);
+  }
+  private clearColor = new T.Color();
   private known = new T.Vector2();
   private sunAt = new T.Vector3();
   render(p: Picture) {
@@ -533,8 +643,11 @@ export class Post {
     this.calls = r.info.render.calls;
     this.triangles = r.info.render.triangles;
     this.toWorld.value.copy(camera.matrixWorld);
+    this.nearShadow.value = p.shadow ?? OPEN;
+    this.shaded.value = p.shadow ? 1 : 0;
     const auto = r.autoClear;
     r.autoClear = false;
+    this.overlay(p.overlay, camera);
     const f = this.finish.uniforms;
     f.map.value = this.scene.texture;
     f.ao.value = this.white;
@@ -555,8 +668,6 @@ export class Post {
       const u = this.fogPass.uniforms,
         b = this.fogBlur.uniforms;
       u.uMist.value.set(p.mist, p.thinning, 0);
-      u.uNearShadow.value = p.shadow ?? OPEN;
-      u.uShaded.value = p.shadow ? 1 : 0;
       this.draw(this.fogPass, this.fogA);
       b.map.value = this.fogA.texture;
       b.step_.value.set(1 / this.fogA.width, 0);
@@ -640,6 +751,8 @@ export class Post {
       this.softA,
       this.softB,
       this.flatPicture,
+      this.layer,
+      this.hazeMap,
       ...this.mips,
     ])
       t.dispose();

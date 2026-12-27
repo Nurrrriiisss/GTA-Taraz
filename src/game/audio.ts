@@ -1,4 +1,5 @@
 import { INTRO_LENGTH } from './introTiming';
+import { rehearse, SoundField } from './sound/field';
 import steppe from './music/steppe.mp3?inline';
 
 // arrival.mp3 is a clip of a commercial recording for private builds only. Release builds, and
@@ -20,6 +21,8 @@ export class TarazAudioEngine {
   private sirenGain: GainNode | null = null;
   private muted = false;
   private initialized = false;
+  /** Sounds with a place in the world: shots, blasts, hits, casings. */
+  field: SoundField | null = null;
 
   // The user-supplied excerpt is bundled into the offline HTML. Decode once,
   // then start at the current cue even on slow devices or after tab suspension.
@@ -32,6 +35,7 @@ export class TarazAudioEngine {
    * This needs no click, because an offline context makes no sound.
    */
   public prepare() {
+    rehearse();
     this.score ??= (() => {
       const bytes = Uint8Array.from(atob(arrivalCue.split(',')[1]), (ch) => ch.charCodeAt(0));
       return new OfflineAudioContext(2, 1, 44100).decodeAudioData(bytes.buffer);
@@ -165,6 +169,8 @@ export class TarazAudioEngine {
       siren.start();
       this.sirenOsc = siren;
       this.sirenGain = sirenGain;
+      this.field = new SoundField(ctx, master);
+      rehearse();
 
       this.initialized = true;
     } catch {
@@ -190,14 +196,14 @@ export class TarazAudioEngine {
     this.skidGain?.gain.setTargetAtTime(0, t, 0.05);
     this.sirenGain?.gain.setTargetAtTime(0, t, 0.05);
     this.airGain?.gain.setTargetAtTime(0, t, 0.05);
+    this.field?.hush();
   }
 
+  /** The engine and the tyres of the car Nurislam drives, as vfx/traffic.ts sees them. */
   public updateContinuous(
     active: boolean,
     inVehicle: boolean,
-    speedMs: number,
-    throttle: number,
-    driftIntensity: number,
+    car: { rpm: number; load: number; shift: number; slip: number; soft: boolean },
     wantedLevel: number,
     elapsed: number
   ): void {
@@ -209,13 +215,13 @@ export class TarazAudioEngine {
 
     const t = this.ctx.currentTime;
     if (inVehicle) {
-      const speedNorm = Math.min(1, speedMs / 38);
-      const gearMod = (speedNorm * 3.4) % 1;
-      const rpmFreq = 52 + speedNorm * 95 + gearMod * 28 + Math.abs(throttle) * 16;
-      this.engineOsc?.frequency.setTargetAtTime(rpmFreq, t, 0.06);
-      this.engineFilter?.frequency.setTargetAtTime(160 + speedNorm * 420, t, 0.06);
-      this.engineGain?.gain.setTargetAtTime(0.11 + Math.abs(throttle) * 0.07, t, 0.08);
-      this.skidGain?.gain.setTargetAtTime(driftIntensity * 0.14, t, 0.04);
+      // The revs climb through each gear and drop with the next one. In between the pull is gone.
+      const { rpm, load, shift, slip, soft } = car;
+      this.engineOsc?.frequency.setTargetAtTime(38 + rpm * 148, t, 0.035);
+      this.engineFilter?.frequency.setTargetAtTime(150 + rpm * 330 + load * 190, t, 0.05);
+      this.engineGain?.gain.setTargetAtTime(shift > 0 ? 0.07 : 0.095 + load * 0.075, t, shift > 0 ? 0.02 : 0.06);
+      // Rubber squeals on asphalt and only hisses on earth.
+      this.skidGain?.gain.setTargetAtTime(slip * (soft ? 0.035 : 0.14), t, 0.04);
     } else {
       this.engineGain?.gain.setTargetAtTime(0, t, 0.06);
       this.skidGain?.gain.setTargetAtTime(0, t, 0.04);
@@ -259,64 +265,9 @@ export class TarazAudioEngine {
     this.airTone.frequency.setTargetAtTime(jet ? 900 : tone, t, 0.12);
     this.airGain.gain.setTargetAtTime(this.muted ? 0 : jet ? 0.34 : level * 0.11, t, 0.15);
   }
-  private burst(length: number, volume: number, from: number, to: number): void {
-    if (!this.ctx || !this.initialized || this.muted || !this.masterGain) return;
-    const c = this.ctx,
-      t = c.currentTime;
-    const noise = c.createBuffer(1, Math.floor(c.sampleRate * length), c.sampleRate),
-      samples = noise.getChannelData(0);
-    for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
-    const source = c.createBufferSource(),
-      filter = c.createBiquadFilter(),
-      gain = c.createGain();
-    source.buffer = noise;
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(from, t);
-    filter.frequency.exponentialRampToValueAtTime(to, t + length * 0.8);
-    gain.gain.setValueAtTime(volume, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + length);
-    source.connect(filter).connect(gain).connect(this.masterGain);
-    source.start(t);
-  }
-  /** The number is the weapon slot: heavier guns sound lower and longer. */
-  public playGunshot(slot: number): void {
-    const voice = [
-      null,
-      [0.15, 0.5, 6400],
-      [0.1, 0.34, 7200],
-      [0.34, 0.85, 3400],
-      [0.17, 0.52, 4800],
-      [0.6, 0.7, 1900],
-    ][slot];
-    if (!voice) return;
-    this.burst(voice[0]!, voice[1]!, voice[2]!, 260);
-    if (slot === 3 || slot === 5) this.playImpact(16);
-  }
-  public playExplosion(level: number): void {
-    this.burst(1.5, 1.25 * level, 1500, 60);
-    this.burst(0.5, 0.8 * level, 5200, 200);
-    if (level > 0.3) this.playImpact(24);
-  }
-
-  public playPatrolShot(): void {
-    if (!this.ctx || !this.initialized || this.muted || !this.masterGain) return;
-    const c = this.ctx,
-      t = c.currentTime;
-    const noise = c.createBuffer(1, Math.floor(c.sampleRate * 0.17), c.sampleRate);
-    const samples = noise.getChannelData(0);
-    for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
-    const source = c.createBufferSource(),
-      filter = c.createBiquadFilter(),
-      gain = c.createGain();
-    source.buffer = noise;
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(5600, t);
-    filter.frequency.exponentialRampToValueAtTime(280, t + 0.13);
-    gain.gain.setValueAtTime(0.53, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
-    source.connect(filter).connect(gain).connect(this.masterGain);
-    source.start(t);
-    this.playImpact(12);
+  /** A sound at a place in the world. See sound/field.ts for the list. */
+  public play(name: string, x: number, y: number, z: number, gain = 1, pitch = 1): void {
+    if (this.initialized && !this.muted) this.field?.play(name, x, y, z, gain, pitch);
   }
 
   // Two detuned reeds, like a real car horn. The bus sits lower.
@@ -411,6 +362,7 @@ export class TarazAudioEngine {
   public dispose(): void {
     this.departure(false, 0);
     this.silenceLoops();
+    this.field = null;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

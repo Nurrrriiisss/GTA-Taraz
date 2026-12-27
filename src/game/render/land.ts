@@ -187,12 +187,21 @@ export function bakeLand() {
   const c = cv.getContext('2d', { alpha: false, willReadFrequently: true })!;
   c.drawImage(landTexture.image as HTMLCanvasElement, 0, 0, cv.width, cv.height);
   const { data } = c.getImageData(0, 0, cv.width, cv.height);
-  lawn = { w: cv.width, h: cv.height, green: new Uint8Array(cv.width * cv.height) };
-  // The limits of the grass shader in render/greenery.ts.
-  for (let i = 0; i < lawn.green.length; i++) lawn.green[i] = data[i * 4 + 1] > 78 && data[i * 4] < 118 ? 1 : 0;
+  lawn = { w: cv.width, h: cv.height, green: new Uint8Array(cv.width * cv.height), paved: new Uint8Array(cv.width * cv.height) };
+  // The limits of the grass shader in render/greenery.ts, and of the paving in render/surfaces.ts.
+  for (let i = 0; i < lawn.green.length; i++) {
+    lawn.green[i] = data[i * 4 + 1] > 78 && data[i * 4] < 118 ? 1 : 0;
+    lawn.paved[i] = data[i * 4] > 128 ? 1 : 0;
+  }
 }
 const CELL = 8;
-let lawn = { w: 0, h: 0, green: new Uint8Array(0) };
+let lawn = { w: 0, h: 0, green: new Uint8Array(0), paved: new Uint8Array(0) };
+/** Whether the open ground at a place is drawn as paving. Coarse, for dust and sounds. */
+export function pavedAt(x: number, z: number) {
+  const i = Math.floor((x - LAND.x) / CELL),
+    j = Math.floor((z - LAND.z) / CELL);
+  return i >= 0 && j >= 0 && i < lawn.w && j < lawn.h && lawn.paved[j * lawn.w + i] === 1;
+}
 /** Whether grass can grow within `reach` metres of a place in the city. */
 export function lawnNear(x: number, z: number, reach: number) {
   const at = (v: number, from: number) => Math.floor((v - from) / CELL);

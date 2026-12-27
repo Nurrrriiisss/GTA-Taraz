@@ -1,7 +1,8 @@
 import { fromCar } from './bodywork';
 import { vehicleSpec } from './response';
 import { currentRoom } from './interiors';
-import { cycleStyle } from './combat';
+import { clearReach, cycleStyle } from './combat';
+import { collisionIndex } from './spatial';
 import { animateExpress } from './train';
 import { INTRO_LENGTH, ARRIVAL_START, TRAIN_STOP, FOLLOW_SHOT } from './introTiming';
 
@@ -20,7 +21,7 @@ import { inWater, talasWake } from './talas';
 import { inCity, streetAccess } from './navigation';
 import { buildCity } from './cityScene';
 import * as THREE from 'three';
-import { beacon, glows, Puffs } from './render/effects';
+import { beacon } from './render/effects';
 import { fuse, sleepWhenHidden } from './render/fuse';
 import { Governor } from './render/governor';
 import { Meadow } from './render/greenery';
@@ -43,6 +44,8 @@ import { PlayerMotion, WHEEL_TURNS } from './motion/player';
 import { dressBones } from './motion/skin';
 import { Crowd } from './crowd';
 import { TarazAudioEngine } from './audio';
+import { VfxManager } from './vfx/manager';
+import type { Muzzle } from './vfx/guns';
 import {
   buildNpcCharacterMesh,
   buildPlayerCharacterMesh,
@@ -98,23 +101,6 @@ import {
   type WorldSimState,
 } from './vehiclePhysics';
 
-interface ParticleSlot {
-  active: boolean;
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  life: number;
-  maxLife: number;
-  scale: number;
-  hot: boolean;
-  seed: number;
-  color: THREE.Color;
-}
-
-const MAX_PARTICLES = 180;
 /** The cover shot keeps the car sharp and lets the station melt away. */
 const TITLE_LENS = { focus: 10.4, blur: 0.55 };
 const TRAIN_REST_X = -4;
@@ -138,6 +124,9 @@ function distPointToSegment2D(
 
 // Module-scope scratch math helpers (zero GC inside render loop)
 const _vecA = new THREE.Vector3();
+const _way = new THREE.Vector3();
+const _normal = new THREE.Vector3();
+const _place = new THREE.Matrix4();
 const _raycaster = new THREE.Raycaster();
 const _tmpColor = new THREE.Color();
 
@@ -287,6 +276,7 @@ export class TarazWorldEngine {
     this.renderer.setPixelRatio(this.pixelRatio());
     this.stage.post.setScale(this.governor.scale);
     this.stage.setTier(TIERS[level]);
+    this.vfx.setLevel(level);
   }
 
   public readonly radio = new Radio(
@@ -340,9 +330,8 @@ export class TarazWorldEngine {
   private cameraCandidates: THREE.Object3D[] = [];
   private cameraHits: THREE.Intersection[] = [];
 
-  private puffs = new Puffs(MAX_PARTICLES);
-  private particles: ParticleSlot[] = [];
-  private particleCursor = 0;
+  /** Fire, smoke, sparks, marks, debris, light and shaking. */
+  private vfx!: VfxManager;
 
   private heldKeys = new Set<string>();
   private interactQueued = false;
@@ -460,9 +449,9 @@ export class TarazWorldEngine {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(58, width / height, 0.18, 3800);
     this.stage = new Stage(this.renderer, this.scene, TIERS[this.level], this.isSoftwareGl);
-    this.meadow = new Meadow(TIERS.high.grass);
+    this.meadow = new Meadow(TIERS.ultra.grass);
     this.scene.add(this.meadow.mesh);
-    this.stage.unmirrored.push(this.meadow.mesh, this.puffs.mesh);
+    this.stage.unmirrored.push(this.meadow.mesh);
 
     // 4. The city
     const maxAniso = this.isSoftwareGl ? 1 : Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
@@ -493,7 +482,13 @@ export class TarazWorldEngine {
     this.playerRig = this.prepare(buildPlayerCharacterMesh(this.textures, true));
     this.playerRig.root.visible = false;
     this.scene.add(this.playerRig.root);
-    this.fx = new StreetFx(this.scene, (...a) => this.spawnParticle(...a));
+    this.fx = new StreetFx(this.scene);
+    this.vfx = new VfxManager(this.stage, this.renderer, this.scene, this.level, {
+      ear: this.audio,
+      muzzle: () => this.fx.muzzle(),
+      muzzleOf: (id) => this.gunOf(id),
+      surface: (from, to) => this.surfaceAt(from, to),
+    });
     this.fx.attach(this.playerRig);
 
     if (initialPhase === 'playing' && !this.sim.player.inVehicleId) {
@@ -532,26 +527,6 @@ export class TarazWorldEngine {
     this.sideJobBeacon = this.createBeaconGroup(0x10b981, 22);
     this.sideJobBeacon.visible = false;
     this.scene.add(this.sideJobBeacon);
-
-    // 8. Pooled Particle System (Zero GC)
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      this.particles.push({
-        active: false,
-        x: 0,
-        y: -50,
-        z: 0,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        life: 0,
-        maxLife: 1,
-        scale: 0,
-        hot: false,
-        seed: Math.random(),
-        color: new THREE.Color(0xffffff),
-      });
-    }
-    this.scene.add(this.puffs.mesh);
 
     this.stage.settleLights();
 
@@ -608,7 +583,7 @@ export class TarazWorldEngine {
     this.scene.add(model.root);
     this.spareCars.push(model);
     // Compilers work in the background while the loading screen stays up.
-    this.ready = this.stage.warm(this.camera).then(() => {
+    this.ready = Promise.all([this.stage.warm(this.camera), this.vfx.load().catch(() => {})]).then(() => {
       if (this.disposed) return;
       this.drawScene();
       this.lastTimeMs = performance.now();
@@ -709,9 +684,9 @@ export class TarazWorldEngine {
       rig.frontLeftPivot.rotation.y = -v.steerAngle;
       rig.frontRightPivot.rotation.y = -v.steerAngle;
 
-      for (const w of rig.wheels) {
-        w.rotation.x = v.wheelSpin;
-      }
+      const extra = this.vfx.traffic.spinOf(v.id);
+      rig.wheels.forEach((w, i) => (w.rotation.x = v.wheelSpin + (i % 2 ? extra : 0)));
+      rig.bodyGroup.position.y = this.vfx.traffic.tremor(v.id);
       this.syncDoors(rig, v, dt);
 
       // Brake tail lights, Tulpar Garage custom paint & impact hit flash
@@ -725,8 +700,9 @@ export class TarazWorldEngine {
         }
 
         if (v.flashTimer > 0) {
+          // Sparks and holes tell of a hit now. The paint only lights up a little.
           mat.emissive.setHex(0xffffff);
-          mat.emissiveIntensity = 0.7;
+          mat.emissiveIntensity = 0.05;
         } else {
           mat.emissive.setHex(0x000000);
           mat.emissiveIntensity = 0;
@@ -766,59 +742,6 @@ export class TarazWorldEngine {
     rig.shadowDisc.visible = sim.player.y < 3 && !inWater(sim.player) && !this.nurislam.vehicle && !sim.player.tumble;
     face(rig, this.textures, sim.player.greetTimer > 0 || Boolean(sim.activeDialogue), this.stage.brightness);
     rig.emotionSprite.visible = false;
-  }
-
-  private spawnParticle(
-    x: number,
-    y: number,
-    z: number,
-    vx: number,
-    vy: number,
-    vz: number,
-    scale: number,
-    maxLife: number,
-    hexColor: number
-  ): void {
-    const slot = this.particles[this.particleCursor];
-    this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
-    slot.active = true;
-    slot.x = x;
-    slot.y = y;
-    slot.z = z;
-    slot.vx = vx;
-    slot.vy = vy;
-    slot.vz = vz;
-    slot.scale = scale;
-    slot.life = maxLife;
-    slot.maxLife = maxLife;
-    slot.color.setHex(hexColor);
-    slot.hot = glows(hexColor);
-    slot.seed = Math.random();
-  }
-
-  private updateParticles(dt: number): void {
-    this.puffs.begin();
-    for (const p of this.particles) {
-      if (!p.active) continue;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.active = false;
-        continue;
-      }
-      // Smoke slows down, swells and thins out. Sparks fly on, fall and shrink.
-      const age = 1 - p.life / p.maxLife,
-        drag = Math.exp(-dt * (p.hot ? 1.2 : 3.2));
-      p.vx *= drag;
-      p.vz *= drag;
-      p.vy = p.vy * drag + (p.hot ? -7 : 0.9) * dt;
-      p.x += p.vx * dt;
-      p.y = Math.max(0.04, p.y + p.vy * dt);
-      p.z += p.vz * dt;
-      const size = p.hot ? p.scale * 0.55 * (1 - age * 0.75) : p.scale * (0.42 + 1.25 * Math.sqrt(age));
-      const fade = p.hot ? 1 - age * age : Math.min(1, age * 9) * (1 - age) ** 1.3;
-      this.puffs.add(p.x, p.y, p.z, size, p.color, fade, p.hot, p.seed);
-    }
-    this.puffs.end(this.stage.smokeLight);
   }
 
   private pixelRatio(): number {
@@ -1162,6 +1085,16 @@ export class TarazWorldEngine {
       aimPitch: Math.atan2(ty - p.y - 1.42, Math.hypot(dx, dz)),
     };
   }
+  /** The crosshair shows how far a shot may stray, and opens for a moment with every shot. */
+  private openSights(): void {
+    if (!this.sim.street.arms.aiming) return;
+    const high = this.renderer.domElement.clientHeight,
+      gap = 4 + 0.8 * this.vfx.guns.gap(this.sim, high / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))));
+    if (Math.abs(gap - this.sightsGap) < 0.4) return;
+    this.sightsGap = gap;
+    this.container.parentElement?.style.setProperty('--sights', gap.toFixed(1) + 'px');
+  }
+  private sightsGap = 6;
   private shoulder(yaw: number) {
     const p = this.sim.player;
     return { x: p.x - Math.cos(yaw) * 0.62, y: p.y + 1.72, z: p.z + Math.sin(yaw) * 0.62 };
@@ -1309,6 +1242,60 @@ export class TarazWorldEngine {
     this.sim.outcome = 'none';
     this.setPhase('playing');
   }
+  /** Move the ears along with the camera and find out how the place around them answers. */
+  private hear(dt: number): void {
+    const { field } = this.audio,
+      { eye, fires } = this.vfx;
+    if (!field) return;
+    field.limit = this.vfx.preset.voices;
+    this.wallsIn -= dt;
+    if (this.wallsIn <= 0) {
+      this.wallsIn = 0.4;
+      let houses = 0;
+      for (const b of collisionIndex(this.sim.aabbs).range(eye.at.x, eye.at.z, 32))
+        if (b.height > 5 && b.maxX - b.minX > 5 && b.maxZ - b.minZ > 5) houses++;
+      this.walls = Math.min(1, houses / 5);
+      field.hidden = (x, z, tx, tz) => !clearReach(this.sim, { x, z }, { x: tx, z: tz }, 0);
+    }
+    field.listen(eye.at.x, eye.at.y, eye.at.z, eye.ahead.x, eye.ahead.y, eye.ahead.z, this.walls, !!currentRoom(this.sim.player));
+    const f = fires.nearest;
+    field.fire(f.x, f.y, f.z, f.level);
+  }
+  private walls = 1;
+  private wallsIn = 0;
+  /** The pistol of an officer or of somebody from a crew, as it is drawn now. */
+  private gunOf(id: string): Muzzle | null {
+    const gun = this.cast.rigOf(id)?.service?.gun;
+    if (!gun?.visible) return null;
+    gun.updateWorldMatrix(true, false);
+    const at = _vecA.set(0, -0.2, 0.07).applyMatrix4(gun.matrixWorld),
+      way = _way.set(0, -1, 0).transformDirection(gun.matrixWorld);
+    return { x: at.x, y: at.y, z: at.z, dx: way.x, dy: way.y, dz: way.z };
+  }
+  /** The visible surface near the place where the simulation says that a bullet ended. */
+  private surfaceAt(from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }) {
+    const way = _way.set(to.x - from.x, to.y - from.y, to.z - from.z),
+      d = way.length();
+    if (d < 0.3) return null;
+    way.divideScalar(d);
+    const start = Math.max(0, d - 1.4);
+    _raycaster.set(_vecA.set(from.x, from.y, from.z).addScaledVector(way, start), way);
+    _raycaster.far = d - start + 1.1;
+    this.cameraCandidates.length = this.cameraHits.length = 0;
+    for (const { mesh, bounds } of this.cameraSolids)
+      if (_raycaster.ray.intersectsBox(bounds)) this.cameraCandidates.push(mesh);
+    _raycaster.intersectObjects(this.cameraCandidates, false, this.cameraHits);
+    const hit = this.cameraHits[0];
+    if (!hit?.face) return null;
+    const n = _normal.copy(hit.face.normal);
+    if (hit.object instanceof THREE.InstancedMesh && hit.instanceId !== undefined) {
+      hit.object.getMatrixAt(hit.instanceId, _place);
+      n.transformDirection(_place);
+    }
+    n.transformDirection(hit.object.matrixWorld);
+    if (n.dot(way) > 0) n.negate();
+    return { x: hit.point.x, y: hit.point.y, z: hit.point.z, nx: n.x, ny: n.y, nz: n.z };
+  }
   /** How far the camera can go back before something solid is in the way. */
   private wallAlong = (from: THREE.Vector3, direction: THREE.Vector3, length: number): number => {
     _raycaster.set(from, direction);
@@ -1332,8 +1319,7 @@ export class TarazWorldEngine {
     this.camTarget.set(x + fx * 4, 1.5, z + fz * 4);
   }
   private clearParticles(): void {
-    for (const p of this.particles) p.active = false;
-    this.updateParticles(0);
+    this.vfx.clear();
   }
 
   public skipIntro(): void {
@@ -1601,46 +1587,10 @@ export class TarazWorldEngine {
 
       // Process discrete sim events for audio & particles
       for (const ev of this.sim.events) {
-        if (ev.type === 'gunshot') {
-          this.audio.playGunshot(ev.intensity);
-          this.stage.flash(1, ev.x, 1.4, ev.z, 11, [26, 16, 7], 0.08);
-          continue;
-        }
-        if (ev.type === 'ricochet') {
-          for (let i = 0; i < 4; i++)
-            this.spawnParticle(
-              ev.x,
-              ev.y ?? 1,
-              ev.z,
-              (Math.random() - 0.5) * 5,
-              1 + Math.random() * 3,
-              (Math.random() - 0.5) * 5,
-              0.13,
-              0.22,
-              ev.intensity ? 0xffd9a0 : 0xe8d9b8
-            );
-          continue;
-        }
-        if (ev.type === 'explosion') {
-          const away = Math.hypot(ev.x - this.sim.player.x, ev.z - this.sim.player.z);
-          this.audio.playExplosion(Math.max(0.1, 1 - away / 160));
-          this.stage.flash(0, ev.x, 2.6, ev.z, 42, [420, 190, 60], 0.75);
-          for (let i = 0; i < 34; i++)
-            this.spawnParticle(
-              ev.x + (Math.random() - 0.5) * 2,
-              0.8,
-              ev.z + (Math.random() - 0.5) * 2,
-              (Math.random() - 0.5) * 17,
-              4 + Math.random() * 11,
-              (Math.random() - 0.5) * 17,
-              i % 3 ? 1.5 : 2.4,
-              0.6 + Math.random() * 0.7,
-              i % 3 === 0 ? 0x38383a : i % 2 ? 0xff9a2e : 0xffd34d
-            );
-          continue;
-        }
+        // What can be seen of all this is made by the effects, further down.
+        if (ev.type === 'gunshot' || ev.type === 'ricochet' || ev.type === 'explosion' || ev.type === 'patrol_shot') continue;
         if (ev.type === 'dry_fire') {
-          this.audio.playChime('door');
+          this.audio.play('click', ev.x, this.sim.player.y + 1.3, ev.z);
           continue;
         }
         if (ev.type === 'war' || ev.type === 'turf_won' || ev.type === 'tag') {
@@ -1657,54 +1607,11 @@ export class TarazWorldEngine {
           ev.type === 'pedestrian_hit'
         ) {
           this.audio.playImpact(ev.intensity);
-          if (ev.melee) continue; // Keep collision sparks for traffic.
-          const count = ev.type === 'collision_light' ? 6 : ev.type === 'pedestrian_hit' ? 9 : 16;
-          for (let i = 0; i < count; i++) {
-            this.spawnParticle(
-              ev.x,
-              0.9,
-              ev.z,
-              (Math.random() - 0.5) * 14,
-              3 + Math.random() * 6,
-              (Math.random() - 0.5) * 14,
-              ev.type === 'pedestrian_hit' ? 0.12 : 0.85,
-              ev.type === 'pedestrian_hit' ? 0.19 : 0.45 + Math.random() * 0.25,
-              ev.type === 'target_hit' ? 0xf97316 : ev.type === 'pedestrian_hit' ? 0xffda87 : 0xfacc15
-            );
-          }
         } else if (ev.type === 'checkpoint') {
           this.audio.playChime('checkpoint');
-          for (let i = 0; i < 14; i++) {
-            this.spawnParticle(
-              ev.x,
-              1.2,
-              ev.z,
-              (Math.random() - 0.5) * 10,
-              4 + Math.random() * 6,
-              (Math.random() - 0.5) * 10,
-              0.9,
-              0.6,
-              0x22d3ee
-            );
-          }
         } else if (ev.type === 'mission_complete') {
           this.audio.playChime('mission_complete');
           this.autosave();
-          for (let i = 0; i < 24; i++) {
-            this.spawnParticle(
-              ev.x,
-              1.6,
-              ev.z,
-              (Math.random() - 0.5) * 16,
-              6 + Math.random() * 8,
-              (Math.random() - 0.5) * 16,
-              1.0,
-              0.9,
-              0xfbbf24
-            );
-          }
-        } else if (ev.type === 'patrol_shot') {
-          this.audio.playPatrolShot();
         } else if (ev.type === 'horn') {
           const far = Math.hypot(ev.x - this.sim.player.x, ev.z - this.sim.player.z);
           this.audio.playHorn(ev.intensity > 1, Math.max(0, 1 - far / 45));
@@ -1719,116 +1626,29 @@ export class TarazWorldEngine {
         } else if (ev.type === 'stunt_bonus' || ev.type === 'sidejob_complete') {
           this.audio.playChime('stunt_bonus');
           this.autosave();
-          for (let i = 0; i < 18; i++) {
-            this.spawnParticle(
-              ev.x,
-              1.4,
-              ev.z,
-              (Math.random() - 0.5) * 12,
-              5 + Math.random() * 6,
-              (Math.random() - 0.5) * 12,
-              0.9,
-              0.7,
-              ev.type === 'stunt_bonus' ? 0x22d3ee : 0x34d399
-            );
-          }
         } else if (ev.type === 'collectible' || ev.type === 'respray') {
           this.audio.playChime(ev.type);
           if (ev.type === 'collectible') this.autosave();
-          for (let i = 0; i < 16; i++) {
-            this.spawnParticle(
-              ev.x,
-              1.3,
-              ev.z,
-              (Math.random() - 0.5) * 10,
-              4 + Math.random() * 5,
-              (Math.random() - 0.5) * 10,
-              0.85,
-              0.65,
-              ev.type === 'collectible' ? 0xfbbf24 : 0x2dd4bf
-            );
-          }
         } else if (ev.type === 'busted' || ev.type === 'wasted') {
           this.audio.playChime(ev.type);
           this.sim.cameraTrauma = 0.85;
         } else if (ev.type === 'pickup') {
           this.audio.playChime(ev.type);
-          for (let i = 0; i < 14; i++) {
-            this.spawnParticle(
-              ev.x,
-              1.3,
-              ev.z,
-              (Math.random() - 0.5) * 10,
-              4 + Math.random() * 5,
-              (Math.random() - 0.5) * 10,
-              0.85,
-              0.6,
-              0x38bdf8
-            );
-          }
         } else if (ev.type === 'hydraulics') {
           this.audio.playChime('hydraulics');
         } else if (ev.type === 'melee_swing') {
           this.audio.playPunchSwoosh();
         } else if (ev.type === 'pedestrian_dead' && !ev.melee) {
           this.audio.playImpact(18);
-          for (let i = 0; i < 16; i++) {
-            this.spawnParticle(
-              ev.x,
-              0.7,
-              ev.z,
-              (Math.random() - 0.5) * 8,
-              2.5 + Math.random() * 5.5,
-              (Math.random() - 0.5) * 8,
-              0.1,
-              0.28,
-              i % 2 === 0 ? 0xefd38c : 0xe9b455
-            );
-          }
         }
       }
 
-      // Continuous tire drift smoke, Nitro exhaust flames & audio update
       const car = getPlayerVehicle(this.sim);
-      if (car && car.isDrifting && Math.random() < 0.65) {
-        const bx = car.x - Math.sin(car.yaw) * 1.6;
-        const bz = car.z - Math.cos(car.yaw) * 1.6;
-        this.spawnParticle(
-          bx + (Math.random() - 0.5) * 1.1,
-          0.25 + car.y,
-          bz + (Math.random() - 0.5) * 1.1,
-          (Math.random() - 0.5) * 2.2,
-          0.9 + Math.random() * 1.2,
-          (Math.random() - 0.5) * 2.2,
-          1.35,
-          0.55,
-          0xd8d4cc
-        );
-      }
-      if (car && input.sprint && car.throttle > 0.1 && car.nitro > 0.5 && !input.handbrake) {
-        const bx = car.x - Math.sin(car.yaw) * 2.25;
-        const bz = car.z - Math.cos(car.yaw) * 2.25;
-        this.spawnParticle(
-          bx + (Math.random() - 0.5) * 0.45,
-          0.42 + car.y,
-          bz + (Math.random() - 0.5) * 0.45,
-          -Math.sin(car.yaw) * 8 + (Math.random() - 0.5) * 1.4,
-          0.35 + Math.random() * 0.5,
-          -Math.cos(car.yaw) * 8 + (Math.random() - 0.5) * 1.4,
-          0.72,
-          0.24,
-          Math.random() > 0.35 ? 0x38bdf8 : 0xfbbf24
-        );
-      }
-
-      const pSpeed = Math.hypot(this.sim.player.vx, this.sim.player.vz);
       this.updateMusic();
       this.audio.updateContinuous(
         this.sim.phase === 'playing',
         Boolean(car) && car!.specId !== 'city_bmx' && !this.sim.street.market.menu,
-        pSpeed,
-        car ? car.throttle : 0,
-        car ? car.driftIntensity : 0,
+        this.vfx.traffic.mine,
         this.sim.pursuit.hidden > 1.1 ? 0 : this.sim.wantedLevel,
         this.sim.elapsedTime
       );
@@ -1929,7 +1749,7 @@ export class TarazWorldEngine {
       }
 
       this.fx.update(this.sim, dt, this.camera, this.windTimeUniform.value);
-      this.updateParticles(dt);
+      this.vfx.step(this.sim, dt, rawDt);
 
       const body = this.nurislam.actor,
         aiming = this.aimHeld && !car && this.sim.street.arms.aiming;
@@ -1945,6 +1765,10 @@ export class TarazWorldEngine {
       });
       if (this.chase.inside) this.playerRig.root.visible = false;
       this.chase.apply(this.camera, this.sim.cameraTrauma);
+      this.vfx.shake.apply(this.camera, this.vfx.now, dt, aiming ? 0.6 : 1);
+      this.openSights();
+      this.vfx.show(this.camera);
+      this.hear(dt);
 
       // Throttled HUD snapshot (~10Hz)
       this.hudThrottleAccum += dt;
@@ -1977,6 +1801,7 @@ export class TarazWorldEngine {
     window.removeEventListener('beforeunload', this.handleUnload);
 
     this.radio.dispose();
+    this.vfx.dispose();
     this.audio.dispose();
     this.textures.dispose();
     this.stage.dispose();

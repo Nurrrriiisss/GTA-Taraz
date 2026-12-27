@@ -49,7 +49,18 @@ export function rampAt(x: number, z: number) {
   }
   return 0;
 }
+/** What the ground is made of. Tyres, bullets and blasts throw up something else from each. */
+export type Ground = 'asphalt' | 'stone' | 'floor' | 'grass' | 'soil' | 'metal';
+let kind: Ground = 'soil';
+/** Material of the ground at a place, and its height. The result is reused by the next call. */
+export function groundAt(x: number, z: number) {
+  found.y = surfaceAt(x, z);
+  found.kind = kind;
+  return found;
+}
+const found = { y: 0, kind: 'soil' as Ground };
 export function surfaceAt(x: number, z: number) {
+  kind = 'floor';
   for (const r of INTERIORS) {
     if (Math.abs(x - r.x) > 32 || Math.abs(z - r.z) > 32) continue;
     const q = localPoint(r, { x, z });
@@ -59,8 +70,10 @@ export function surfaceAt(x: number, z: number) {
     if (Math.abs(q.x) < 3.9 && q.z > 0 && q.z < r.d / 2 + 2.85) return 0.11;
   }
   const ramp = rampAt(x, z);
+  kind = 'metal';
   if (ramp > 0) return ramp;
   let top = SOIL;
+  kind = 'stone';
   for (const { site, steps, reach } of slabs) {
     if (Math.abs(x - site.x) > reach || Math.abs(z - site.z) > reach) continue;
     for (const [u, v, w, d, h] of steps) {
@@ -73,8 +86,9 @@ export function surfaceAt(x: number, z: number) {
   for (const p of TARAZ_PAYNSPRAYS) if (Math.abs(x - p.x) < 4.6 && Math.abs(z - p.z) < 4.6) return 0.08;
   for (const d of discs) if (Math.hypot(x - d.x, z - d.z) < d.r) return d.y;
   const ring = Math.hypot(x - ABAI_ROUNDABOUT.x, z - ABAI_ROUNDABOUT.z);
-  if (ring < ABAI_ROUNDABOUT.outerRadius + 1.5) return ring < ABAI_ROUNDABOUT.innerRadius ? 0.43 : 0.02;
   if (inside(x, z, platform, 96, 26.5)) return PLATFORM;
+  kind = ring < ABAI_ROUNDABOUT.innerRadius ? 'grass' : 'asphalt';
+  if (ring < ABAI_ROUNDABOUT.outerRadius + 1.5) return ring < ABAI_ROUNDABOUT.innerRadius ? 0.43 : 0.02;
   for (const r of roadsByCell.at(x, z)) {
     const dx = r.x2 - r.x1,
       dz = r.z2 - r.z1,
@@ -85,9 +99,16 @@ export function surfaceAt(x: number, z: number) {
     if (aside < r.width / 2) return ROAD;
     if (!r.isBridge && aside < r.width / 2 + 2.55) top = PAVEMENT;
   }
+  kind = 'stone';
   if (top > LAWN) return top;
+  kind = 'grass';
   for (const [cx, cz, w, d] of TARAZ_COURTYARDS)
     if (Math.abs(x - cx) < w / 2 && Math.abs(z - cz) < d / 2) return LAWN;
-  for (const g of GROUNDS) if (inGround(g, x, z)) return LAWN;
+  for (const g of GROUNDS)
+    if (inGround(g, x, z)) {
+      if (g.kind !== 'park') kind = 'stone';
+      return LAWN;
+    }
+  kind = 'soil';
   return top;
 }

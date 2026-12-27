@@ -39,8 +39,13 @@ export class Mirror {
     this.target?.dispose();
     this.target = null;
   }
-  /** Returns the picture seen in a level surface at `height`. */
-  render(scene: T.Scene, eye: T.PerspectiveCamera, height: number): T.Texture | null {
+  /** Returns the picture seen in a level surface at `height`, with fire and smoke if they are given. */
+  render(
+    scene: T.Scene,
+    eye: T.PerspectiveCamera,
+    height: number,
+    fx?: { scene: T.Scene; seenInMirror: (on: boolean) => void } | null
+  ): T.Texture | null {
     if (!this.target) return null;
     const c = this.camera;
     eye.matrixWorld.extractBasis(_right, _up, _back);
@@ -69,6 +74,14 @@ export class Mirror {
     const keep = this.renderer.getRenderTarget();
     this.renderer.setRenderTarget(this.target);
     this.renderer.render(scene, c);
+    if (fx) {
+      const auto = this.renderer.autoClear;
+      this.renderer.autoClear = false;
+      fx.seenInMirror(true);
+      this.renderer.render(fx.scene, c);
+      fx.seenInMirror(false);
+      this.renderer.autoClear = auto;
+    }
     this.renderer.setRenderTarget(keep);
     return this.target.texture;
   }

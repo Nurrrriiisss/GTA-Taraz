@@ -1,0 +1,397 @@
+// Every noise of guns, fire, metal, stone and glass, made of numbers. A shot is a hard click, a burst
+// of noise that loses its treble within a few hundredths of a second, a thump and a tail. Metal rings
+// in partials that do not fit together, glass is a heap of tiny bells. Nothing is a recording.
+
+export const RATE = 44100;
+type Wave = Float32Array;
+
+/** Random numbers that are the same every time, so a sound can be tested. */
+function dice(seed: number) {
+  let s = (seed * 2654435761 + 1013904223) >>> 0;
+  return () => {
+    s ^= s << 13;
+    s >>>= 0;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    s >>>= 0;
+    return s / 4294967296;
+  };
+}
+const make = (seconds: number) => new Float32Array(Math.floor(seconds * RATE));
+/**
+ * Noise through a low-pass whose edge slides from `from` to `to` hertz, and a high-pass at `floor`.
+ * `level` is the loudness at a time in seconds.
+ */
+function hiss(out: Wave, r: () => number, at: number, length: number, from: number, to: number, floor: number, level: (t: number) => number) {
+  const start = Math.floor(at * RATE),
+    n = Math.min(out.length - start, Math.floor(length * RATE));
+  let a = 0,
+    b = 0,
+    low = 0;
+  const slide = Math.log(to / from) / Math.max(1, n),
+    drop = 1 - Math.exp((-2 * Math.PI * floor) / RATE);
+  for (let i = 0; i < n; i++) {
+    const k = 1 - Math.exp((-2 * Math.PI * from * Math.exp(slide * i)) / RATE);
+    a += k * (r() * 2 - 1 - a);
+    b += k * (a - b);
+    low += drop * (b - low);
+    // Filtering takes away loudness. Give most of it back.
+    out[start + i] += ((b - low) * level(i / RATE)) / Math.sqrt(k * 0.55 + 0.02);
+  }
+}
+/** A tone that slides and dies away. */
+function tone(out: Wave, at: number, from: number, to: number, slide: number, decay: number, level: number, attack = 0.0006) {
+  const start = Math.floor(at * RATE),
+    n = Math.min(out.length - start, Math.floor(decay * 7 * RATE));
+  let phase = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / RATE;
+    phase += (to + (from - to) * Math.exp(-t / slide)) / RATE;
+    out[start + i] += Math.sin(phase * 6.283185) * level * Math.exp(-t / decay) * Math.min(1, t / attack);
+  }
+}
+/** A struck body: partials with their own decay. */
+function ring(out: Wave, r: () => number, at: number, partials: readonly number[], decay: number, level: number, detune = 0.03) {
+  partials.forEach((f, i) => {
+    const hz = f * (1 + (r() - 0.5) * 2 * detune);
+    tone(out, at, hz, hz, 1, decay / (1 + i * 0.35), (level / (1 + i * 0.45)) * (0.6 + 0.8 * r()));
+  });
+}
+/** Push it against the ceiling until it growls, then bring it to full level and fade the end. */
+function finish(out: Wave, drive: number, peak = 0.95) {
+  let top = 0,
+    mean = 0;
+  for (let i = 0; i < out.length; i++) mean += out[i];
+  mean /= out.length;
+  for (let i = 0; i < out.length; i++) {
+    out[i] = drive ? Math.tanh((out[i] - mean) * drive) : out[i] - mean;
+    top = Math.max(top, Math.abs(out[i]));
+  }
+  const fade = Math.min(out.length, Math.floor(0.03 * RATE)),
+    k = peak / Math.max(1e-6, top);
+  for (let i = 0; i < out.length; i++) out[i] *= k * Math.min(1, (out.length - 1 - i) / fade);
+  return out;
+}
+
+interface Shot {
+  long: number;
+  /** Treble of the crack, hertz, and how fast it is lost, seconds. */
+  bright: number;
+  crack: number;
+  body: number;
+  /** Pitch and weight of the thump. */
+  low: number;
+  thump: number;
+  tail: number;
+  drive: number;
+}
+function shot(s: Shot, seed: number) {
+  const out = make(s.long),
+    r = dice(seed);
+  // The working of the gun, a moment before the powder.
+  hiss(out, r, 0, 0.004, 9000, 5000, 2500, (t) => 0.8 * Math.exp(-t / 0.0012));
+  hiss(out, r, 0.0015, s.long * 0.5, s.bright, 700, 90, (t) => 1.5 * Math.exp(-t / s.crack) + s.body * Math.exp(-t / (s.crack * 4.5)));
+  hiss(out, r, 0.004, s.long, 1900, 260, 60, (t) => s.tail * Math.exp(-t / (s.long * 0.24)) * (0.8 + 0.2 * Math.sin(t * 70 + seed)));
+  tone(out, 0.001, s.low * 2.6, s.low, 0.02, 0.05 + 0.05 * s.thump, s.thump);
+  return finish(out, s.drive);
+}
+const SHOTS: Record<string, Shot> = {
+  pistol: { long: 0.55, bright: 8200, crack: 0.011, body: 0.32, low: 96, thump: 0.75, tail: 0.13, drive: 1.9 },
+  smg: { long: 0.4, bright: 9200, crack: 0.008, body: 0.26, low: 118, thump: 0.5, tail: 0.09, drive: 1.8 },
+  shotgun: { long: 0.95, bright: 5200, crack: 0.021, body: 0.62, low: 62, thump: 1.35, tail: 0.27, drive: 2.5 },
+  rifle: { long: 0.75, bright: 9800, crack: 0.013, body: 0.42, low: 80, thump: 0.9, tail: 0.2, drive: 2.3 },
+  patrol: { long: 0.5, bright: 7400, crack: 0.012, body: 0.3, low: 104, thump: 0.65, tail: 0.13, drive: 1.9 },
+};
+function blast(seed: number) {
+  const out = make(3.4),
+    r = dice(seed);
+  hiss(out, r, 0, 0.09, 9000, 900, 60, (t) => 1.6 * Math.exp(-t / 0.018));
+  // The boom, and the air that rushes back.
+  hiss(out, r, 0.004, 2.2, 1500, 70, 18, (t) => 1.9 * Math.min(1, t / 0.006) * (Math.exp(-t / 0.2) + 0.42 * Math.exp(-t / 0.62)));
+  tone(out, 0.002, 118, 31, 0.09, 0.42, 1.7);
+  tone(out, 0.03, 52, 27, 0.2, 0.6, 0.9);
+  // Rolling fire: rumble that swells and breaks.
+  let swell = 1;
+  hiss(out, r, 0.12, 3.2, 420, 90, 24, (t) => {
+    if (r() < 0.0009) swell = 0.35 + r();
+    return 0.62 * swell * Math.exp(-t / 0.95);
+  });
+  // Scrap that rains down.
+  for (let i = 0; i < 26; i++) {
+    const at = 0.35 + r() * 2.4;
+    if (r() < 0.45) ring(out, r, at, [700 + r() * 900, 1900 + r() * 1200, 3300 + r() * 1500], 0.03 + r() * 0.05, 0.035 * (3 - at));
+    else hiss(out, r, at, 0.05, 2600, 500, 200, (t) => 0.1 * (3 - at) * Math.exp(-t / 0.012));
+  }
+  return finish(out, 1.7);
+}
+const bells = (r: () => number, n: number, from: number, to: number) => Array.from({ length: n }, () => from * (to / from) ** r()).sort((a, b) => a - b);
+
+/** One function per sound. The number picks a variation. */
+export const VOICES: Record<string, (seed: number) => Wave> = {
+  ...Object.fromEntries(Object.entries(SHOTS).map(([k, s]) => [k, (seed: number) => shot(s, seed + k.length * 17)])),
+  /** The rocket leaves its tube: a cough and a roar. */
+  launch(seed) {
+    const out = make(1.1),
+      r = dice(seed + 5);
+    hiss(out, r, 0, 0.1, 4200, 500, 60, (t) => 1.5 * Math.exp(-t / 0.03));
+    tone(out, 0, 130, 48, 0.04, 0.12, 1);
+    hiss(out, r, 0.02, 1.05, 3600, 900, 120, (t) => 0.75 * Math.min(1, t / 0.05) * Math.exp(-t / 0.34));
+    return finish(out, 1.8);
+  },
+  blast,
+  /** Unburnt fuel in the exhaust. */
+  pop(seed) {
+    const out = make(0.28),
+      r = dice(seed + 9);
+    hiss(out, r, 0, 0.16, 3600, 500, 90, (t) => 1.4 * Math.exp(-t / 0.012) + 0.4 * Math.exp(-t / 0.05));
+    tone(out, 0, 240, 92, 0.012, 0.04, 1);
+    return finish(out, 2);
+  },
+  fizz(seed) {
+    const out = make(0.22),
+      r = dice(seed + 77);
+    for (let i = 0; i < 9; i++) hiss(out, r, r() * 0.17, 0.02, 9000, 5000, 3000, (t) => (0.4 + r() * 0.1) * Math.exp(-t / 0.004));
+    return finish(out, 0, 0.6);
+  },
+  // ---- Things that fall
+  casing(seed) {
+    const out = make(0.42),
+      r = dice(seed + 3),
+      hz = bells(r, 6, 3000, 11500);
+    // It never falls just once.
+    let at = 0,
+      gap = 0.085 + r() * 0.05;
+    for (let i = 0; i < 4 && at < 0.36; i++) {
+      ring(out, r, at, hz, 0.034 - i * 0.004, 0.5 * 0.55 ** i, 0.004);
+      hiss(out, r, at, 0.004, 11000, 8000, 4000, (t) => 0.35 * 0.5 ** i * Math.exp(-t / 0.001));
+      at += gap;
+      gap *= 0.62;
+    }
+    return finish(out, 0, 0.8);
+  },
+  shell(seed) {
+    const out = make(0.3),
+      r = dice(seed + 13);
+    let at = 0;
+    for (let i = 0; i < 3; i++) {
+      hiss(out, r, at, 0.03, 2600, 900, 300, (t) => 0.8 * 0.5 ** i * Math.exp(-t / 0.006));
+      ring(out, r, at, [820, 1730, 4100], 0.014, 0.4 * 0.5 ** i);
+      at += 0.09 * 0.7 ** i;
+    }
+    return finish(out, 0, 0.75);
+  },
+  grass(seed) {
+    const out = make(0.09),
+      r = dice(seed + 21);
+    hiss(out, r, 0, 0.08, 3200, 900, 300, (t) => Math.exp(-t / 0.014));
+    return finish(out, 0, 0.35);
+  },
+  shard(seed) {
+    const out = make(0.35),
+      r = dice(seed + 31);
+    for (let i = 0; i < 4; i++) ring(out, r, r() * 0.14, bells(r, 4, 3600, 10500), 0.03, 0.3);
+    return finish(out, 0, 0.6);
+  },
+  crumb(seed) {
+    const out = make(0.16),
+      r = dice(seed + 41);
+    for (let i = 0; i < 4; i++) hiss(out, r, r() * 0.1, 0.02, 3800, 1500, 500, (t) => (0.4 + 0.5 / (i + 1)) * Math.exp(-t / 0.004));
+    return finish(out, 0, 0.5);
+  },
+  clank(seed) {
+    const out = make(0.95),
+      r = dice(seed + 51),
+      hz = bells(r, 7, 260, 3400);
+    ring(out, r, 0, hz, 0.17, 0.7, 0.01);
+    hiss(out, r, 0, 0.05, 5200, 1400, 200, (t) => 0.9 * Math.exp(-t / 0.009));
+    ring(out, r, 0.13 + r() * 0.08, hz, 0.1, 0.28, 0.02);
+    return finish(out, 1.2, 0.9);
+  },
+  thud(seed) {
+    const out = make(0.4),
+      r = dice(seed + 61);
+    tone(out, 0, 150, 66, 0.03, 0.07, 1);
+    hiss(out, r, 0, 0.12, 900, 200, 40, (t) => 0.8 * Math.exp(-t / 0.03));
+    return finish(out, 1.4, 0.9);
+  },
+  // ---- What bullets strike
+  stone(seed) {
+    const out = make(0.42),
+      r = dice(seed + 71);
+    hiss(out, r, 0, 0.09, 6500, 900, 160, (t) => 1.5 * Math.exp(-t / 0.007) + 0.35 * Math.exp(-t / 0.03));
+    tone(out, 0, 420, 170, 0.008, 0.018, 0.6);
+    for (let i = 0; i < 9; i++) {
+      const at = 0.03 + r() * 0.32;
+      hiss(out, r, at, 0.014, 5200, 2200, 900, (t) => 0.32 * (0.45 - at) * 2.2 * Math.exp(-t / 0.003));
+    }
+    return finish(out, 1.3, 0.9);
+  },
+  metal(seed) {
+    const out = make(0.7),
+      r = dice(seed + 81),
+      hz = bells(r, 7, 620, 6400);
+    ring(out, r, 0, hz, 0.11, 0.75, 0.01);
+    hiss(out, r, 0, 0.03, 10500, 3500, 700, (t) => 1.3 * Math.exp(-t / 0.004));
+    return finish(out, 1.4, 0.9);
+  },
+  glass(seed) {
+    const out = make(0.8),
+      r = dice(seed + 91);
+    hiss(out, r, 0, 0.05, 11000, 5000, 1800, (t) => 1.1 * Math.exp(-t / 0.008));
+    for (let i = 0; i < 16; i++) {
+      const at = 0.45 * r() ** 1.8;
+      ring(out, r, at, bells(r, 3, 2600, 9800), 0.02 + r() * 0.05, 0.36 * (1 - at));
+    }
+    return finish(out, 1.1, 0.9);
+  },
+  wood(seed) {
+    const out = make(0.3),
+      r = dice(seed + 101);
+    ring(out, r, 0, [210, 390, 640, 1050], 0.03, 1, 0.08);
+    hiss(out, r, 0, 0.06, 4200, 900, 250, (t) => 0.9 * Math.exp(-t / 0.007));
+    for (let i = 0; i < 4; i++) hiss(out, r, 0.02 + r() * 0.12, 0.01, 5200, 2500, 900, (t) => 0.3 * Math.exp(-t / 0.002));
+    return finish(out, 1.3, 0.85);
+  },
+  soil(seed) {
+    const out = make(0.3),
+      r = dice(seed + 111);
+    hiss(out, r, 0, 0.12, 1500, 260, 50, (t) => 1.3 * Math.exp(-t / 0.022));
+    tone(out, 0, 170, 74, 0.014, 0.03, 0.8);
+    hiss(out, r, 0.05, 0.2, 3400, 1400, 700, (t) => 0.09 * Math.exp(-t / 0.06));
+    return finish(out, 1.2, 0.8);
+  },
+  cloth(seed) {
+    const out = make(0.16),
+      r = dice(seed + 121);
+    hiss(out, r, 0, 0.1, 1900, 300, 70, (t) => 1.2 * Math.exp(-t / 0.015));
+    tone(out, 0, 210, 105, 0.01, 0.02, 0.6);
+    return finish(out, 1.2, 0.75);
+  },
+  plop(seed) {
+    const out = make(0.45),
+      r = dice(seed + 131);
+    hiss(out, r, 0, 0.3, 5200, 1500, 500, (t) => 0.55 * Math.exp(-t / 0.05));
+    for (let i = 0; i < 5; i++) {
+      const at = r() * 0.17,
+        f = 320 + r() * 460;
+      tone(out, at, f, f * 2.1, 0.05, 0.022, 0.6 / (1 + i * 0.4), 0.003);
+    }
+    return finish(out, 0, 0.75);
+  },
+  /** A bullet that flies on, tumbling. */
+  whine(seed) {
+    const out = make(0.62),
+      r = dice(seed + 141),
+      top = 2300 + r() * 1700;
+    let phase = 0;
+    for (let i = 0; i < out.length; i++) {
+      const t = i / RATE,
+        f = top * (0.36 + 0.64 * Math.exp(-t * 3.1)) * (1 + 0.02 * Math.sin(t * 190));
+      phase += f / RATE;
+      out[i] = (Math.sin(phase * 6.283) + 0.35 * Math.sin(phase * 12.566 + 1)) * Math.min(1, t / 0.012) * Math.exp(-t / 0.17) * (0.8 + 0.2 * Math.sin(t * 95));
+    }
+    hiss(out, r, 0, 0.5, 6000, 2600, 1500, (t) => 0.16 * Math.exp(-t / 0.13));
+    return finish(out, 0, 0.7);
+  },
+  // ---- Hands on a gun
+  click(seed) {
+    return ticks(seed, 0.08, [[0, 1]]);
+  },
+  magout(seed) {
+    return ticks(seed + 1, 0.26, [
+      [0, 0.8],
+      [0.035, 0.35],
+      [0.12, 0.55],
+    ], 0.12);
+  },
+  magin(seed) {
+    return ticks(seed + 2, 0.24, [
+      [0, 0.45],
+      [0.075, 1],
+    ], 0.07, 190);
+  },
+  slide(seed) {
+    return ticks(seed + 3, 0.3, [
+      [0, 0.6],
+      [0.115, 1],
+    ], 0.11);
+  },
+  bolt(seed) {
+    return ticks(seed + 4, 0.36, [
+      [0, 0.7],
+      [0.05, 0.4],
+      [0.16, 1],
+    ], 0.15, 150);
+  },
+  insert(seed) {
+    return ticks(seed + 5, 0.16, [
+      [0, 0.5],
+      [0.05, 0.9],
+    ], 0.05, 260);
+  },
+  pump(seed) {
+    return ticks(seed + 6, 0.42, [
+      [0, 0.85],
+      [0.055, 0.5],
+      [0.19, 1],
+      [0.23, 0.45],
+    ], 0.24, 130);
+  },
+  /** A fire close by. Made to repeat. */
+  crackle(seed) {
+    const out = make(3),
+      r = dice(seed + 151);
+    hiss(out, r, 0, 3, 520, 520, 90, () => 0.2);
+    hiss(out, r, 0, 3, 2400, 2400, 900, (t) => 0.035 * (1 + Math.sin(t * 4.19) * 0.4));
+    for (let i = 0; i < 95; i++) {
+      const at = r() * 2.95,
+        loud = r() ** 3;
+      hiss(out, r, at, 0.012, 8000, 3000, 900, (t) => (0.08 + 0.7 * loud) * Math.exp(-t / (0.0012 + 0.002 * r())));
+    }
+    // The end runs into the beginning.
+    const n = Math.floor(0.2 * RATE);
+    for (let i = 0; i < n; i++) {
+      const k = i / n;
+      out[i] = out[i] * k + out[out.length - n + i] * (1 - k);
+    }
+    const loop = out.subarray(0, out.length - n).slice();
+    let top = 0;
+    for (const v of loop) top = Math.max(top, Math.abs(v));
+    for (let i = 0; i < loop.length; i++) loop[i] *= 0.8 / top;
+    return loop;
+  },
+};
+/** Small metal parts: a few clicks, and something that slides between them. */
+function ticks(seed: number, long: number, list: [at: number, level: number][], scrape = 0, body = 0) {
+  const out = make(long),
+    r = dice(seed + 161);
+  for (const [at, level] of list) {
+    ring(out, r, at, [1650, 2900, 4300, 6900], 0.011, 0.55 * level, 0.06);
+    hiss(out, r, at, 0.012, 9000, 4000, 1200, (t) => 0.9 * level * Math.exp(-t / 0.0022));
+    if (body) tone(out, at, body * 1.6, body, 0.01, 0.018, 0.7 * level);
+  }
+  if (scrape) hiss(out, r, 0.01, scrape, 4600, 5600, 1700, (t) => 0.16 * Math.sin((Math.PI * t) / scrape));
+  return finish(out, 1.1, 0.8);
+}
+
+/**
+ * The answer of a place to a bang, left or right ear: a few separate echoes from house fronts, then
+ * a blur that dies away.
+ */
+export function echo(kind: 'street' | 'field' | 'room', ear: 0 | 1) {
+  const [long, decay, dull, walls] = { street: [1.7, 0.4, 2600, 9], field: [2.4, 0.62, 1300, 4], room: [0.6, 0.13, 4200, 12] }[kind] as [number, number, number, number],
+    out = make(long),
+    r = dice(ear * 7 + long * 100),
+    first = kind === 'room' ? 0.006 : kind === 'street' ? 0.045 : 0.16;
+  hiss(out, r, first, long, dull, dull * 0.35, 120, (t) => (kind === 'field' ? 0.12 : 0.3) * Math.min(1, t / 0.05) * Math.exp(-t / decay));
+  for (let i = 0; i < walls; i++) {
+    const at = first * (1 + r() * 0.3) + (r() * long * 0.36 * (i + 1)) / walls;
+    hiss(out, r, at, 0.03, dull * 1.4, dull * 0.7, 150, (t) => 1.1 * (1 - at / long) ** 3 * Math.exp(-t / 0.006));
+  }
+  // The same energy for every place, so that changing it does not change the loudness.
+  let sum = 0;
+  for (const v of out) sum += v * v;
+  const k = 1 / Math.sqrt(sum);
+  for (let i = 0; i < out.length; i++) out[i] *= k;
+  return out;
+}

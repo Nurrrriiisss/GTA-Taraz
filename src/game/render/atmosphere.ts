@@ -27,6 +27,8 @@ export const BLACK = dot(0, 0, 0);
 export const OPEN = new T.DepthTexture(1, 1, T.UnsignedIntType);
 OPEN.compareFunction = T.LessEqualCompare;
 OPEN.minFilter = OPEN.magFilter = T.LinearFilter;
+// Without this three.js binds a colour texture in its place, and the graphics card refuses to draw.
+OPEN.needsUpdate = true;
 
 /** Most lamps that can shine at the same time without being light objects. */
 export const BULBS = 8;

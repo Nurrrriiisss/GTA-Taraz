@@ -1,4 +1,4 @@
-import { echo, RATE, VOICES } from './voices';
+import { echo, LOOPS, RATE, VOICES } from './voices';
 
 // Sounds with a place. Each one comes from its direction, gets quieter and duller on the way, arrives
 // later when it is far away, and is answered by the houses, the open steppe or the walls of a hall.
@@ -29,7 +29,7 @@ export const KINDS: Record<string, Kind> = {
   rifle: gun(1.1, 0.55),
   patrol: gun(0.9, 0.5),
   launch: gun(1.2, 0.5),
-  blast: { gain: 2.3, near: 20, far: 900, echo: 0.75, loose: 0.08, variants: 2 },
+  blast: { gain: 2.3, near: 16, far: 900, echo: 0.55, loose: 0.08, variants: 2 },
   pop: { gain: 0.75, near: 6, far: 110, echo: 0.4, loose: 0.1, variants: 3 },
   fizz: small(0.4),
   casing: small(0.3, 16),
@@ -47,6 +47,7 @@ export const KINDS: Record<string, Kind> = {
   cloth: hit(0.45, 40),
   plop: hit(0.5, 50),
   whine: hit(0.4, 80),
+  can: { gain: 0.3, near: 2, far: 18, echo: 0.04, loose: 0.02, variants: 2 },
   click: hand(0.5),
   magout: hand(0.55),
   magin: hand(0.65),
@@ -83,28 +84,30 @@ const buffer = (waves: Float32Array[]) => {
   waves.forEach((w, i) => b.copyToChannel(w as Float32Array<ArrayBuffer>, i));
   return b;
 };
-function voiceOf(name: string) {
+const variants = (name: string) => KINDS[name]?.variants ?? 1;
+/** Work out the next variation that is still missing. Returns false when all are there. */
+function add(name: string) {
   let list = store.get(name);
-  if (!list) {
-    const n = KINDS[name]?.variants ?? 1;
-    store.set(name, (list = Array.from({ length: n }, (_, i) => buffer([VOICES[name](i + 1)]))));
-  }
-  return list;
+  if (!list) store.set(name, (list = []));
+  if (list.length >= variants(name)) return false;
+  list.push(buffer([(VOICES[name] ?? LOOPS[name])(list.length + 1)]));
+  return true;
+}
+export function voiceOf(name: string) {
+  while (add(name));
+  return store.get(name)!;
 }
 let busy = false;
 export function rehearse() {
   if (busy || typeof AudioBuffer === 'undefined') return;
   busy = true;
-  const todo = Object.keys(VOICES).filter((n) => !store.has(n)),
+  const todo = [...Object.keys(VOICES), ...Object.keys(LOOPS)],
     idle = window.requestIdleCallback ?? ((f: () => void) => window.setTimeout(f, 60));
+  // One at a time, between two frames.
   const next = () => {
-    const name = todo.shift();
-    if (!name) {
-      busy = false;
-      return;
-    }
-    voiceOf(name);
-    idle(next);
+    while (todo.length && !add(todo[0])) todo.shift();
+    if (todo.length) idle(next);
+    else busy = false;
   };
   idle(next);
 }

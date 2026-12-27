@@ -61,13 +61,15 @@ export interface Look {
 const WAY = { spin: SPIN, stand: STAND, along: ALONG, jet: JET };
 
 const TEXELS = 10;
+/** Added to the number of a billow that has to stand in for others. */
+const DENSER = 8192;
 const VERTEX = /* glsl */ `
 ${Pool.GLSL}
 ${FILMS_GLSL}
 ${DRIFT_GLSL}
 ${LIGHT_GLSL}
-uniform vec4 uCar[8];uniform float uTime;uniform vec3 uFogInfo;
-varying vec2 v;varying vec4 vUv;varying float vMix;varying float vShape;
+uniform vec4 uCar[8];uniform float uTime;uniform vec3 uFogInfo;uniform float uDense;
+varying float vDense;varying vec2 v;varying vec4 vUv;varying float vMix;varying float vShape;
 varying vec3 vAll;varying vec3 vRight;varying vec3 vUp;varying vec3 vBehind;
 varying vec4 vTint;varying vec4 vFire;varying vec4 vDeep;varying vec2 vSeed;
 void main(){
@@ -75,7 +77,9 @@ void main(){
   float t=pick.y,life=a.w,age=clamp(t/max(life,1e-3),0.,1.),seed=h.z;
   gl_Position=vec4(0.,0.,2.,1.);
   if(life<=0.)return;
-  vec3 p=travel(a.xyz,b.xyz,b.w,c.xyz,t),speed=speedAt(b.xyz,b.w,c.xyz,t);
+  // A jet keeps the place of the air for the direction it burns in.
+  bool jet=k.x>2.5;
+  vec3 p=jet?a.xyz+b.xyz*t:travel(a.xyz,b.xyz,b.w,c.xyz,t),speed=speedAt(b.xyz,b.w,c.xyz,t);
   float size=mix(d.x,d.y,1.-pow(1.-age,d.z));
   p+=eddy(a.xyz*.55+seed*3.,t)*c.w*(1.-exp(-t*1.1))*min(1.,t*2.);
   // Smoke flows around cars. It never shows inside one.
@@ -103,11 +107,12 @@ void main(){
   if(way<.5){
     float turn=h.x+h.y*t;ax=vec2(cos(turn),sin(turn));ay=vec2(-ax.y,ax.x);
   }else if(way<1.5){
-    vec2 up=(viewMatrix*vec4(speed.x*.06+c.x*.05,1.,speed.z*.06+c.z*.05,0.)).xy;
+    // It bends with the air that passes it: downwind, and backwards on a moving car.
+    vec2 bend=c.xz*.11+(c.xz-speed.xz)*.055;
+    vec2 up=(viewMatrix*vec4(bend.x,1.,bend.y,0.)).xy;
     ay=normalize(up+vec2(0.,1e-3));ax=vec2(ay.y,-ay.x);wide=size*.5;corner.y+=.86;
   }else{
-    vec3 to=(viewMatrix*vec4(b.xyz+vec3(0.,1e-4,0.),0.)).xyz;
-    if(way<2.5)to=(viewMatrix*vec4(speed+vec3(0.,1e-3,0.),0.)).xyz;
+    vec3 to=(viewMatrix*vec4((jet?c.xyz:speed)+vec3(0.,1e-3,0.),0.)).xyz;
     float len=length(to);ax=normalize(to.xy+1e-5);ay=vec2(-ax.y,ax.x)*(way>2.5?1.:flip);
     float seen=length(to.xy)/max(len,1e-4);
     if(way<2.5)wide=size*(1.+d.w*len*seen);
@@ -145,6 +150,7 @@ void main(){
   vDeep=vec4(far,size,g.w,0.);
   float dist=length(eye.xyz);
   vDeep.w=1.-exp(-pow(dist*uFogInfo.x,2.)-dist*uFogInfo.y);
+  vDense=pick.x>8191.5?uDense:1.;
   vAll=vRight=vUp=vBehind=vec3(0.);
   if(g.z<.99){
     Lit l=lightAt(p,size);
@@ -154,7 +160,7 @@ void main(){
 const FRAGMENT = /* glsl */ `
 uniform sampler2D uSheet;uniform sampler2D uNoise;uniform sampler2D depth;uniform vec2 range;uniform vec2 uTexel;uniform float uSoft;
 uniform vec3 uFogColor;
-varying vec2 v;varying vec4 vUv;varying float vMix;varying float vShape;
+varying float vDense;varying vec2 v;varying vec4 vUv;varying float vMix;varying float vShape;
 varying vec3 vAll;varying vec3 vRight;varying vec3 vUp;varying vec3 vBehind;
 varying vec4 vTint;varying vec4 vFire;varying vec4 vDeep;varying vec2 vSeed;
 ${FIRE_GLSL}
@@ -184,12 +190,13 @@ void main(){
   float edge=s.r*(1.-s.r)*4.;
   float cover=clamp((s.r+grain*edge*.55-vFire.z)/(1.-vFire.z*.7),0.,1.);
   float a=cover*vTint.a*soft;
+  if(vDense>1.01)a=1.-pow(1.-min(a,.995),vDense);
   if(a<.002&&vFire.x<.01)discard;
   vec2 side=(s.ba*2.-1.)*.625;
   vec3 light=max(vAll+vRight*side.x*1.9+vUp*side.y*1.9,vAll*.14)+vBehind*(1.-cover)*(1.-cover)*1.6;
   vec3 color=vTint.rgb*light*a*(1.-vFire.y);
   color=mix(color,uFogColor*a*(1.-vFire.y),vDeep.w);
-  vec3 glow=fire(s.g*1.5*vFire.x)*cover*vFire.w*soft*(1.-vDeep.w);
+  vec3 glow=fire(s.g*1.5*vFire.x)*cover*vFire.w*soft*(1.-vDeep.w)*vDense;
   // Gas and nitrous burn in a colour of their own.
   if(vFire.y>.98&&vTint.r+vTint.b>.001)glow=vTint.rgb*(glow.r+glow.g)*.28;
   gl_FragColor=vec4(color+glow,a*(1.-vFire.y));
@@ -204,14 +211,19 @@ export class Billows {
   readonly mesh: T.Mesh<T.InstancedBufferGeometry, T.ShaderMaterial>;
   /** The same cards laid flat on the ground as shadows. */
   readonly shade: T.Mesh<T.InstancedBufferGeometry, T.ShaderMaterial>;
-  /** Pictures full of billows, measured in the last frame. */
+  /** Pictures full of billows that the last frame asked for, and how many of them were drawn. */
   fill = 0;
+  covered = 0;
   drawn = 0;
+  /** Share of the large billows that is left out, and how much denser that makes the others. */
+  private thin = 0;
+  private dense = { value: 1 };
+  private last = 0;
   private order: Order;
   constructor(capacity: number, shared: Record<string, T.IUniform>) {
     this.pool = new Pool(capacity, TEXELS);
     this.order = new Order(capacity);
-    const uniforms = { ...shared, uParticles: { value: this.pool.texture } };
+    const uniforms = { ...shared, uParticles: { value: this.pool.texture }, uDense: this.dense };
     const material = (defines: Record<string, number>) =>
       new T.ShaderMaterial({
         uniforms,
@@ -255,7 +267,9 @@ export class Billows {
     floor = -1e3,
     after = 0,
     version = -1,
-    tint: readonly [number, number, number] = look.tint
+    tint: readonly [number, number, number] = look.tint,
+    /** The way a jet points. */
+    way?: { dx: number; dy: number; dz: number }
   ) {
     const { pool } = this,
       life = look.life[0] + (look.life[1] - look.life[0]) * Math.random();
@@ -277,9 +291,9 @@ export class Billows {
     d[at + 5] = vy;
     d[at + 6] = vz;
     d[at + 7] = look.drag;
-    d[at + 8] = air.x * wind;
-    d[at + 9] = look.lift;
-    d[at + 10] = air.z * wind;
+    d[at + 8] = way ? way.dx : air.x * wind;
+    d[at + 9] = way ? way.dy : look.lift;
+    d[at + 10] = way ? way.dz : air.z * wind;
     d[at + 11] = (look.swirl ?? 0) * scale;
     d[at + 12] = look.size[0] * scale;
     d[at + 13] = look.size[1] * scale;
@@ -310,13 +324,19 @@ export class Billows {
     d[at + 36] = floor;
     pool.send(slot);
   }
-  /** Find out what can be seen and put it in order. */
-  prepare(now: number, eye: Eye) {
+  /**
+   * Find out what can be seen and put it in order. Billows cover the picture at most about `most`
+   * times. Beyond that some of the large ones are left out, drawn by lot, and the others get as much
+   * denser: a thick cloud looks the same with half the layers and costs half as much.
+   */
+  prepare(now: number, eye: Eye, most = Infinity) {
     const { pool, order } = this,
       d = pool.data;
     pool.expire(now);
     order.begin();
-    let fill = 0;
+    let fill = 0,
+      large = 0;
+    this.covered = 0;
     for (let i = 0; i < pool.count; i++) {
       const slot = pool.live[i],
         t = now - pool.born[slot];
@@ -338,10 +358,25 @@ export class Billows {
       const share = size / (depth * eye.high);
       // Smaller than a third of a pixel.
       if (share < 0.0006) continue;
-      fill += Math.min(1, (share * share * 0.7 * eye.high) / eye.wide) * Math.min(1, 0.4 + near);
-      order.add(slot, t, depth);
+      const cover = Math.min(1, (share * share * 0.7 * eye.high) / eye.wide) * Math.min(1, 0.4 + near);
+      fill += cover;
+      const big = cover > 0.25;
+      if (big) {
+        large += cover;
+        // The seed is a lot drawn at birth, so it is always the same ones that stay away.
+        if (d[at + 30] < this.thin) continue;
+      }
+      this.covered += cover;
+      order.add(big ? slot + DENSER : slot, t, depth);
     }
     this.fill = fill;
+    // Quick to give way, slow to come back, so that nothing flickers.
+    const goal = large ? Math.max(0, Math.min(0.8, (fill - most) / large)) : 0,
+      dt = Math.min(0.1, Math.max(0, now - this.last));
+    this.last = now;
+    this.thin += (goal - this.thin) * (1 - Math.exp(-dt * (goal > this.thin ? 12 : 1.5)));
+    if (this.thin < 1e-3) this.thin = 0;
+    this.dense.value = 1 / (1 - this.thin);
     this.drawn = this.mesh.geometry.instanceCount = order.write(pool.pick);
     this.mesh.visible = this.drawn > 0;
   }

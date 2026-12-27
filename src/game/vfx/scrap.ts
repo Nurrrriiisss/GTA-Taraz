@@ -188,7 +188,7 @@ class Heap {
         roughness: s.rough,
         side: T.DoubleSide,
         // Splinters of glass catch the light and let the ground show through.
-        ...(kind === 'glass' ? { transparent: true, opacity: 0.5, depthWrite: false, envMapIntensity: 2.2 } : {}),
+        ...(kind === 'glass' ? { transparent: true, opacity: 0.5, depthWrite: false, forceSinglePass: true, envMapIntensity: 2.2 } : {}),
       }),
       room
     );
@@ -198,8 +198,16 @@ class Heap {
     this.mesh.castShadow = s.shadow;
     this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;
-    this.mesh.count = 0;
-    this.mesh.visible = false;
+    // One piece without any size is drawn in the first frames. Otherwise the shader for the shadows of
+    // flying metal is only built at the first explosion, and the picture stops for a moment.
+    this.mesh.setMatrixAt(0, _m.makeScale(0, 0, 0));
+    this.mesh.count = 1;
+    let frames = 4;
+    this.mesh.onAfterRender = () => {
+      if (--frames > 0) return;
+      this.mesh.onAfterRender = () => {};
+      if (!this.n) this.mesh.visible = false;
+    };
     this.bodies = Array.from({ length: room }, () => ({
       x: 0,
       y: 0,

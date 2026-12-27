@@ -179,6 +179,10 @@ export class VfxManager {
   ) {
     this.billows.emit(this.now, look, x, y, z, vx, vy, vz, this.wind, scale, alpha, floor, after, version, tint);
   }
+  /** A tongue of fire out of a pipe or a barrel: where it starts, where it points, how that moves. */
+  jet(look: Look, x: number, y: number, z: number, way: { dx: number; dy: number; dz: number }, vx: number, vy: number, vz: number, scale = 1, alpha = 1) {
+    this.billows.emit(this.now, look, x, y, z, vx, vy, vz, this.wind, scale, alpha, -1e3, 0, -1, look.tint, way);
+  }
   spark(look: Streak, x: number, y: number, z: number, vx: number, vy: number, vz: number, floor = -1e3, scale = 1, after = 0, life?: number, tint?: Tone) {
     this.sparks.emit(this.now, look, x, y, z, vx, vy, vz, this.wind, floor, scale, after, life, tint ?? look.tint);
   }
@@ -270,7 +274,7 @@ export class VfxManager {
     this.around();
     const o = stage.overlay!;
     if (this.sheets.ready) {
-      this.billows.prepare(now, eye);
+      this.billows.prepare(now, eye, this.preset.fill * 2);
       this.sparks.prepare(now, eye);
       o.shown = this.billows.drawn + this.sparks.drawn > 0;
       this.billows.shade.visible = this.preset.shade && this.billows.drawn > 0 && airUniforms.uAir.value.x < 0.6;
@@ -433,6 +437,7 @@ export class VfxManager {
       marks: this.marks.count,
       skids: this.skids.count,
       fill: this.billows.fill,
+      covered: this.billows.covered,
       load: this.budget.load,
     };
   }

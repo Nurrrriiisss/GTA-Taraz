@@ -64,7 +64,8 @@ void main(){
   gl_Position=projectionMatrix*at;
   vLong=len/wide*.5;v=vec2(position.x*(1.+vLong),position.y);vFar=far;
   float fade=1.-smoothstep(f.z,1.,age),fog=exp(-pow(far*uFogInfo.x,2.)-far*uFogInfo.y);
-  vCover*=fade*fog*smoothstep(.1,.5,far);
+  // Right in front of the eye a grain of dust would be a plate.
+  vCover*=fade*fog*(e.w<.5?smoothstep(.1,.5,far):smoothstep(.3,1.7,far));
   if(e.w<.5){
     // Glowing: it cools from yellow to dark red. A spark twinkles as it burns.
     float flicker=.75+.25*sin(t*47.+f.w*40.);

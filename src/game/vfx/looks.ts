@@ -153,11 +153,14 @@ export const FLAME: Look = {
   fray: 0.25,
   soft: 0.3,
 };
+/** Flames on a hood in the wind of the road: they hold on to it, lie down and are torn off quickly. */
+export const RUSHFLAME: Look = { ...FLAME, life: [0.22, 0.42], size: [0.5, 0.8], drag: 0.3, wind: 0.15, rise: 0.12, fall: 0.35, fray: 0.4 };
 /** Short burning puffs behind something that flies. */
 export const TRAILFIRE: Look = {
   ...FIREBALL,
   from: 0.12,
-  life: [0.35, 0.65],
+  to: 0.62,
+  life: [0.3, 0.55],
   size: [0.12, 0.42],
   heat: 1,
   cool: 0.5,
@@ -227,9 +230,9 @@ export const TYRESMOKE: Look = {
 export const ROADDUST: Look = {
   ...TYRESMOKE,
   tint: [0.42, 0.34, 0.24],
-  opacity: 0.34,
-  life: [1.3, 2.8],
-  size: [0.2, 1.5],
+  opacity: 0.36,
+  life: [1, 2.1],
+  size: [0.2, 1.35],
   lift: 0.35,
 };
 /** Fine drops that a tyre throws up from a wet road. */
@@ -244,11 +247,13 @@ export const SPRAY: Look = {
   lift: -0.5,
   shades: false,
 };
+/** Water that a blast lifts out of the river. */
+export const COLUMN: Look = { ...SPRAY, tint: [0.78, 0.98, 1.12], opacity: 0.42, life: [1.1, 2.1], size: [0.4, 1.9], drag: 1.1, lift: -5, grow: 1.4, fall: 0.35 };
 export const POWDER: Look = { ...ROADDUST, tint: [0.86, 0.89, 0.95], opacity: 0.4, lift: -0.15 };
 export const NITRO: Look = {
   film: 'jetSide',
   way: 'jet',
-  tint: [0.28, 0.85, 3.1],
+  tint: [0.1, 0.42, 2.6],
   opacity: 1,
   heat: 0.9,
   add: 1,
@@ -334,7 +339,7 @@ export const CRUMB: Streak = {
   bounce: 0.3,
 };
 export const DROP: Streak = { tint: [0.75, 0.8, 0.85], life: [0.3, 0.8], width: 0.011, tail: 0.024, drag: 0.4, gravity: 9.8 };
-export const TRACER: Streak = { tint: [1, 0.68, 0.3], power: 9, life: [0.05, 0.1], width: 0.011, tail: 0.0125, drag: 0.05, gravity: 0 };
+export const TRACER: Streak = { tint: [1, 0.68, 0.3], power: 4.6, life: [0.05, 0.1], width: 0.009, tail: 0.0075, drag: 0.05, gravity: 0 };
 
 // ---- The city
 export const BREEZE: Look = {
@@ -355,6 +360,26 @@ export const BREEZE: Look = {
   fall: 0.35,
   soft: 0.8,
 };
+/** Sand that a storm drives over the ground in long threads. */
+export const STREAMER: Look = {
+  ...BREEZE,
+  way: 'along',
+  stretch: 0.2,
+  tint: [0.74, 0.58, 0.38],
+  opacity: 0.3,
+  life: [1.1, 2.3],
+  size: [0.22, 0.85],
+  drag: 1.2,
+  lift: 0.03,
+  wind: 1.35,
+  swirl: 0.35,
+  spin: 0,
+  rise: 0.2,
+  fall: 0.4,
+  soft: 0.6,
+};
+/** Mist of paint out of a can. */
+export const PAINT: Look = { film: 'smoke', from: 0.1, to: 0.7, tint: [0.05, 0.56, 0.12], opacity: 0.5, life: [0.3, 0.6], size: [0.02, 0.26], grow: 1.4, drag: 3, lift: -0.15, wind: 0.2, spin: 1, rise: 0.05, fall: 0.35, soft: 0.5 };
 export const MOTE: Streak = { tint: [0.9, 0.8, 0.6], life: [3, 6], width: 0.006, tail: 0.004, drag: 0.8, gravity: 0.05, wind: 0.5, swirl: 0.5 };
 /** Sparkle of a prize. The colour is given. */
 export const GLITTER: Streak = { tint: [1, 0.8, 0.3], power: 5, life: [0.5, 1.1], width: 0.045, tail: 0.02, drag: 1.4, gravity: 6 };

@@ -89,7 +89,7 @@ export class Pool {
   static readonly GLSL = /* glsl */ `
 uniform highp sampler2D uParticles;attribute vec2 pick;
 vec4 texel(int i){
-  int slot=int(pick.x+.5),wide=textureSize(uParticles,0).x/${ROW};
+  int slot=int(pick.x+.5)&8191,wide=textureSize(uParticles,0).x/${ROW};
   return texelFetch(uParticles,ivec2((slot%${ROW})*wide+i,slot/${ROW}),0);
 }`;
 }

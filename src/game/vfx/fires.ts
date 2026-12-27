@@ -1,7 +1,7 @@
 import type { VehicleState } from '../types';
 import { cabOf, onCar, profiles } from '../bodywork';
 import { vehicleSpec } from '../response';
-import { EMBER, FLAME, OILSMOKE, SOOT } from './looks';
+import { EMBER, FLAME, OILSMOKE, RUSHFLAME, SOOT } from './looks';
 import type { VfxManager } from './manager';
 
 // Things that keep burning: wrecks, engines on fire, and what is left of a rocket. A fire that nobody
@@ -145,15 +145,18 @@ export class Fires {
       far = v.eye.distance(x, y, z);
     this.crackle(x, y, z, Math.min(1, flame));
     if (far > 160 || !v.eye.sees(x, y + 2, z, 5)) return;
-    const many = v.share(far, 160) * v.preset.density;
-    f.flame += dt * 13 * Math.max(0.5, many) * Math.min(1.4, 0.4 + flame);
+    const many = v.share(far, 160) * v.preset.density,
+      speed = Math.hypot(vx, vz),
+      fast = Math.min(1, speed / 9);
+    f.flame += dt * (13 + 12 * fast) * Math.max(0.5, many) * Math.min(1.4, 0.4 + flame);
     while (f.flame > 1) {
       f.flame--;
       const k = flame * (0.6 + Math.random() * 0.5);
-      // A moving car drags its flames backwards.
-      v.puff(FLAME, x + (Math.random() - 0.5) * wide * 2, y - 0.08, z + (Math.random() - 0.5) * wide * 2, vx * 0.75, 0.4, vz * 0.75, k, 1, floor);
+      // On a moving car they ride along and lean backwards.
+      v.puff(fast > 0.25 ? RUSHFLAME : FLAME, x + (Math.random() - 0.5) * wide * 2, y - 0.08, z + (Math.random() - 0.5) * wide * 2, vx * (0.75 + 0.23 * fast), 0.4, vz * (0.75 + 0.23 * fast), k, 1, floor);
     }
-    f.smoke += dt * 7 * many * Math.min(1.3, 0.3 + smoke);
+    // At speed the same smoke is spread over a longer way.
+    f.smoke += dt * (7 + Math.min(20, speed * 1.1)) * many * Math.min(1.3, 0.3 + smoke);
     while (f.smoke > 1) {
       f.smoke--;
       v.puff(OILSMOKE, x + (Math.random() - 0.5) * wide, y + 0.35 * flame, z + (Math.random() - 0.5) * wide, vx * 0.55, 0.9, vz * 0.55, 0.5 + 0.65 * smoke, Math.min(1, 0.5 + smoke * 0.6), floor);

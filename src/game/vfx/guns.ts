@@ -127,7 +127,7 @@ export class Guns {
     this.others(sim);
     this.rockets(sim);
     // Shots of crews are traced by the simulation as well.
-    for (const t of a.tracers) if (t.age === 0 && t.by) this.streak(t, 2);
+    for (const t of a.tracers) if (t.age === 0 && t.by) this.streak(t, 1.15);
   }
 
   private shoot(sim: WorldSimState, held: WeaponId) {
@@ -168,8 +168,7 @@ export class Guns {
     const k = size * (0.78 + Math.random() * 0.5),
       vx = carrier?.vx ?? 0,
       vz = carrier?.vz ?? 0;
-    // The direction doubles as speed, a small one: it only has to turn the card.
-    if (far < 90) v.puff(MUZZLE, m.x, m.y, m.z, m.dx * 0.4 + vx * 0.02, m.dy * 0.4, m.dz * 0.4 + vz * 0.02, k);
+    if (far < 90) v.jet(MUZZLE, m.x, m.y, m.z, m, vx, 0, vz, k);
     v.puff(MUZZLESTAR, m.x + m.dx * 0.1 * k, m.y + m.dy * 0.1 * k, m.z + m.dz * 0.1 * k, vx, 0, vz, k * 0.62);
     v.puff(MUZZLEGLOW, m.x + m.dx * 0.12, m.y, m.z + m.dz * 0.12, vx, 0, vz, k, 1);
     v.lamps.flash(v.now, m.x + m.dx * 0.35, m.y + 0.1, m.z + m.dz * 0.35, 9 + 4 * light, 34 * light, 20 * light, 8 * light, 0.05 + 0.03 * Math.random());
@@ -296,7 +295,7 @@ export class Guns {
       pitch = Math.atan2(aim.y - m.y, Math.max(0.5, flat)) + (Math.random() - 0.5) * 0.02,
       hit = trace(sim, m, yaw, pitch, 60, null, id),
       mark = markOf(hit, yaw, pitch);
-    if (police) this.streak({ x: m.x, y: m.y, z: m.z, tx: hit.x, ty: hit.y, tz: hit.z, age: 0 }, 1.6);
+    if (police) this.streak({ x: m.x, y: m.y, z: m.z, tx: hit.x, ty: hit.y, tz: hit.z, age: 0 }, 1.15);
     if (mark && mark.surface !== 'cloth') this.strike(mark.surface, mark, m, hit.car?.id, 0.8);
   }
 
@@ -309,7 +308,7 @@ export class Guns {
         d = Math.hypot(tail.x - last.x, tail.y - last.y, tail.z - last.z),
         n = Math.min(9, Math.floor(d / (0.34 / Math.max(0.5, v.preset.density * v.budget.load))));
       v.lamps.burn(v.now, tail.x, tail.y, tail.z, 13, 34, 17, 5.5, 0.3);
-      v.puff(MUZZLE, tail.x, tail.y, tail.z, -r.dx * 0.5, -r.dy * 0.5, -r.dz * 0.5, 1.2 + Math.random() * 0.4);
+      v.jet(MUZZLE, tail.x, tail.y, tail.z, { dx: -r.dx, dy: -r.dy, dz: -r.dz }, r.dx * 46, r.dy * 46, r.dz * 46, 1.2 + Math.random() * 0.4);
       if (!n) {
         if (!this.smokeTrail.has(r)) this.smokeTrail.set(r, tail);
         continue;

@@ -51,7 +51,7 @@ Lit lightAt(vec3 p,float size){
     vec3 to=uBulb[i].xyz-p;float d2=dot(to,to),r2=uBulb[i].w*uBulb[i].w;
     if(d2<r2){
       float fade=1.-d2/r2;
-      add(l,uBulbColor[i]*fade*fade/(size*size*.5+.4+d2)*.32,view*normalize(to+vec3(0.,1e-3,0.)),.9);
+      add(l,uBulbColor[i]*fade*fade/(size*size*.5+1.3+d2)*.32,view*normalize(to+vec3(0.,1e-3,0.)),.9);
     }
   }
   return l;

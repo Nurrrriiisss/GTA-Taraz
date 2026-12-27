@@ -137,7 +137,7 @@ export const TIERS: Record<Level, Tier> = {
 export const BUDGET = { frameMs: 16.7, drawCalls: 700, triangles: 1_500_000 } as const;
 
 const KEY = 'taraz-graphics';
-const ORDER: Level[] = ['low', 'medium', 'high', 'ultra'];
+export const ORDER: Level[] = ['low', 'medium', 'high', 'ultra'];
 const isChoice = (v: unknown): v is Choice => v === 'auto' || ORDER.includes(v as Level);
 /** `?gfx=high` wins over the saved choice, which is handy for tests and screenshots. */
 export function readChoice(query: string, saved: string | null): Choice {

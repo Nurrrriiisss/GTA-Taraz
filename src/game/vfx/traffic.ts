@@ -33,6 +33,9 @@ import type { VfxManager } from './manager';
 const SPORTY: ReadonlySet<VehicleArchetypeId> = new Set(['tolebi_gt', 'silk_racer', 'hatch_sport', 'steppe_bike']);
 const HEAVY: ReadonlySet<VehicleArchetypeId> = new Set(['city_bus', 'bazaar_delivery', 'marshrutka_van', 'steppe_pickup', 'taraz_ambulance']);
 
+/** Big engines turn slowly, a motorbike screams. */
+const pitchOf = (id: VehicleArchetypeId) => (id === 'city_bus' ? 0.56 : HEAVY.has(id) ? 0.78 : id === 'steppe_bike' ? 1.4 : SPORTY.has(id) ? 1.12 : 1);
+
 interface Rig {
   engine: Engine;
   /** Fractions of particles that are still due. */
@@ -56,7 +59,7 @@ const clamp = (v: number) => Math.max(0, Math.min(1, v));
 export class Traffic {
   private rigs = new Map<string, Rig>();
   /** Nurislam's own car, for the sound of engine and tyres. */
-  readonly mine = { rpm: 0, load: 0, gear: 1, shift: 0, slip: 0, soft: false, on: false };
+  readonly mine = { rpm: 0, load: 0, gear: 1, shift: 0, slip: 0, soft: false, on: false, pitch: 1 };
   constructor(private v: VfxManager) {}
 
   /** Extra turn of the rear wheels, and how much the body trembles with the engine, metres. */
@@ -104,7 +107,7 @@ export class Traffic {
       }
       if (visible) this.damage(car, r, far, dt);
       this.tyres(car, r, far, mine, dt);
-      if (mine) Object.assign(this.mine, { rpm: r.engine.rpm, load: r.engine.load, gear: r.engine.gear, shift: r.engine.shift, on: running });
+      if (mine) Object.assign(this.mine, { rpm: r.engine.rpm, load: r.engine.load, gear: r.engine.gear, shift: r.engine.shift, on: running, pitch: pitchOf(car.specId) });
     }
     if (this.rigs.size > sim.vehicles.length + 4)
       for (const [id, r] of this.rigs) if (v.now - r.seen > 2) this.forget(id);
@@ -207,7 +210,7 @@ export class Traffic {
         vz = car.vz * 0.97;
       // Blue where it leaves the metal, orange where it meets the air.
       v.puff({ ...FLASH, tint: [0.7, 1.9, 7.5], life: [0.05, 0.08], size: [0.12, 0.17] }, at.x - s * 0.05, at.y, at.z - c * 0.05, vx, 0, vz, k);
-      v.puff({ ...MUZZLE, heat: 0.95, life: [0.06, 0.1], size: [0.26, 0.36] }, at.x - s * 0.03, at.y, at.z - c * 0.03, vx - s * 9, 0.4, vz - c * 9, k * (0.8 + Math.random() * 0.5));
+      v.jet({ ...MUZZLE, heat: 0.95, life: [0.06, 0.1], size: [0.26, 0.36] }, at.x - s * 0.03, at.y, at.z - c * 0.03, { dx: -s, dy: 0.05, dz: -c }, vx, 0, vz, k * (0.8 + Math.random() * 0.5));
       for (let i = roll(4 * k * v.preset.density * v.near(far, 0.4)); i > 0; i--)
         v.spark(HOTSPARK, at.x, at.y, at.z, vx * 0.7 - s * (3 + Math.random() * 6) + (Math.random() - 0.5) * 2, 0.4 + Math.random() * 1.6, vz * 0.7 - c * (3 + Math.random() * 6) + (Math.random() - 0.5) * 2, floorAt(at.x, at.z).y, 0.9);
     }
@@ -220,7 +223,7 @@ export class Traffic {
     for (const p of pipes) {
       const at = this.outlet(car, p),
         k = 0.85 + Math.random() * 0.4;
-      v.puff(NITRO, at.x - s * 0.02, at.y, at.z - c * 0.02, car.vx - s * 12, 0.2, car.vz - c * 12, k);
+      v.jet(NITRO, at.x - s * 0.02, at.y, at.z - c * 0.02, { dx: -s, dy: 0.03, dz: -c }, car.vx, 0, car.vz, k);
       if (Math.random() < 0.3) v.puff({ ...FLASH, tint: [0.5, 1.4, 5], life: [0.04, 0.06], size: [0.13, 0.18] }, at.x, at.y, at.z, car.vx, 0, car.vz, k);
     }
     const p = this.outlet(car, { x: 0, y: pipes[0].y + 0.1, z: pipes[0].z - 0.5, r: 0 });
@@ -341,7 +344,7 @@ export class Traffic {
           size = 0.75 + 0.5 * smoke;
         }
         // At speed the puffs would lie apart like pearls. More and thinner ones join into a plume.
-        const dense = Math.min(44, speed / 0.55);
+        const dense = look === TYRESMOKE ? Math.min(44, speed / 0.55) : Math.min(20, speed / 1.1) * (front ? 0.3 : 1);
         if (rate > 0.6 && rate * heavy < dense) {
           alpha *= Math.sqrt((rate * heavy) / dense);
           rate = dense / heavy;

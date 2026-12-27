@@ -8,6 +8,7 @@ import { SPOTS, TAGS, type SpotKind } from './streetPlaces';
 import type { WeaponId } from './arsenal';
 import type { CharacterVisualRig } from './people';
 import type { WorldSimState } from './vehiclePhysics';
+import { airUniforms } from './render/atmosphere';
 import type { Muzzle } from './vfx/guns';
 
 const steel = 0x2b2f38,
@@ -92,6 +93,7 @@ const muzzle: Record<string, number> = {
   shotgun: -0.82,
   rifle: -0.76,
   rocket: -0.9,
+  spray: -0.22,
 };
 
 /** Badge drawn for each kind of place. */
@@ -344,6 +346,7 @@ export class StreetFx {
   private ours = graffiti('TALAS', '#35c25e', '#08260f');
   private moneyBadge = badge('property', true);
   private rain = weatherCloud(1500, 0.75, 'gl_FragColor=vec4(color,alpha*fade*.68);');
+  private grit = weatherCloud(1300, 0.42, 'gl_FragColor=vec4(color,alpha*fade*.4);');
   private snow = weatherCloud(
     1900,
     0,
@@ -368,7 +371,7 @@ export class StreetFx {
     this.buildCanopy();
     this.buildSpots();
     this.buildTags();
-    scene.add(this.rain.cloud, this.snow.cloud);
+    scene.add(this.rain.cloud, this.grit.cloud, this.snow.cloud);
   }
   private hidden(mesh: T.Mesh) {
     mesh.visible = false;
@@ -569,7 +572,9 @@ export class StreetFx {
     };
     set(this.rain, w.kind === 'rain', [3, -26, 1.5], 0xb9cbdc, 1);
     const sway = Math.sin(wind * 0.7) * 1.2;
-    if (w.kind === 'dust') set(this.snow, true, [17, -1.2, 7], 0xc79a62, 60);
-    else set(this.snow, w.kind === 'snow', [1.4 + sway, -2.6, 0.7], 0xffffff, 46);
+    set(this.grit, w.kind === 'dust', [17, -1.2 + sway * 0.6, 7], 0xc79a62, 1);
+    // Sand has no light of its own.
+    if (this.grit.cloud.visible) this.grit.uniforms.color.value.multiplyScalar(Math.min(1, 0.02 + airUniforms.uSunColor.value.g * 0.3 + airUniforms.uSkyColor.value.g * 0.35));
+    set(this.snow, w.kind === 'snow', [1.4 + sway, -2.6, 0.7], 0xffffff, 46);
   }
 }

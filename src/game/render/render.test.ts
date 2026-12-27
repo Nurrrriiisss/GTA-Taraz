@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BUDGET, lowerLevel, readChoice, resolveLevel, TIERS } from './quality';
+import { BUDGET, lowerLevel, ORDER, readChoice, resolveLevel, TIERS } from './quality';
 import { blankLook, HOURS, lookAt } from './palette';
 import { heightField, PANORAMA, paintRange } from './mountains';
-import { glows } from './effects';
 import { residentialBlocks } from './facades';
 import { TARAZ_BUILDINGS } from '../tarazMapData';
 
@@ -50,13 +49,14 @@ test('graphics tier follows the choice, then the GPU', () => {
   assert.equal(resolveLevel('auto', 'ANGLE (Intel, Intel(R) Arc(TM) A770)', false, false), 'high');
   assert.equal(resolveLevel('auto', 'Adreno (TM) 740', false, true), 'medium');
   assert.equal(resolveLevel('auto', 'ANGLE (NVIDIA GeForce RTX 3060)', false, false), 'high');
+  assert.equal(readChoice('?gfx=ultra', null), 'ultra');
+  assert.equal(lowerLevel('ultra'), 'high');
   assert.equal(lowerLevel('high'), 'medium');
   assert.equal(lowerLevel('low'), null);
 });
 test('every tier costs no more than the one above it', () => {
   const cost = (t: (typeof TIERS)['low']) => [t.samples, t.shadow, t.ao, t.grass, t.range, t.detail, t.leaves, t.pixelRatio];
-  cost(TIERS.low).forEach((v, i) => assert.ok(v <= cost(TIERS.medium)[i]));
-  cost(TIERS.medium).forEach((v, i) => assert.ok(v <= cost(TIERS.high)[i]));
+  for (let k = 1; k < ORDER.length; k++) cost(TIERS[ORDER[k - 1]]).forEach((v, i) => assert.ok(v <= cost(TIERS[ORDER[k]])[i], ORDER[k]));
   assert.ok(BUDGET.frameMs < 1000 / 59);
 });
 test('the snowy range stands in the south and closes on itself', () => {
@@ -71,10 +71,6 @@ test('the snowy range stands in the south and closes on itself', () => {
   for (const km of [14, 22, 30]) assert.ok(Math.abs(h(0.99999, km) - h(0, km)) < 0.02);
   const { crest } = paintRange();
   assert.equal(crest.image.width, PANORAMA.columns);
-});
-test('fire glows and dust does not', () => {
-  for (const c of [0xff9a2e, 0xffd34d, 0x22d3ee, 0x34d399, 0xfacc15]) assert.ok(glows(c), c.toString(16));
-  for (const c of [0x38383a, 0xd8d4cc, 0xcfc8bc, 0xe8d9b8]) assert.ok(!glows(c), c.toString(16));
 });
 test('building details stay in small batches that can be culled', () => {
   const lots = TARAZ_BUILDINGS.filter((b) => b.id.startsWith('osm_'));

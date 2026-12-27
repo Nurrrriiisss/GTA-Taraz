@@ -293,6 +293,13 @@ export const VOICES: Record<string, (seed: number) => Wave> = {
     hiss(out, r, 0, 0.5, 6000, 2600, 1500, (t) => 0.16 * Math.exp(-t / 0.13));
     return finish(out, 0, 0.7);
   },
+  /** Paint out of a can. One after another they make a steady hiss. */
+  can(seed) {
+    const out = make(0.4),
+      r = dice(seed + 145);
+    hiss(out, r, 0, 0.4, 13000, 11000, 3800, (t) => Math.min(1, t / 0.05) * Math.min(1, (0.4 - t) / 0.1) * (0.9 + 0.1 * Math.sin(t * 300)));
+    return finish(out, 0, 0.5);
+  },
   // ---- Hands on a gun
   click(seed) {
     return ticks(seed, 0.08, [[0, 1]]);
@@ -337,7 +344,72 @@ export const VOICES: Record<string, (seed: number) => Wave> = {
       [0.23, 0.45],
     ], 0.24, 130);
   },
-  /** A fire close by. Made to repeat. */
+};
+
+/** Bring a sound that repeats to full level, without touching its ends. */
+function level(out: Wave, peak: number) {
+  let top = 1e-6;
+  for (const v of out) top = Math.max(top, Math.abs(v));
+  for (let i = 0; i < out.length; i++) out[i] *= peak / top;
+  return out;
+}
+/**
+ * An engine turning at a steady speed: one push of exhaust gas after another, `rate` a second, from
+ * four cylinders that are never quite alike. What runs over the end goes on at the beginning.
+ */
+function motor(seed: number, rate: number, firings: number, uneven: number) {
+  const n = Math.round((firings * RATE) / rate),
+    out = new Float32Array(n),
+    r = dice(seed),
+    strong = [1, 0.86, 0.95, 0.78],
+    late = [0, 0.05, -0.03, 0.04];
+  for (let f = 0; f < firings; f++) {
+    const start = ((f + late[f % 4] * uneven + (r() - 0.5) * 0.06 * uneven) * RATE) / rate,
+      k = strong[f % 4] * (1 + (r() - 0.5) * 0.25 * uneven);
+    let gas = 0;
+    for (let i = 0; i < 0.07 * RATE; i++) {
+      const t = i / RATE;
+      gas += 0.16 * (r() * 2 - 1 - gas);
+      const at = (((Math.floor(start) + i) % n) + n) % n;
+      // Pipe, silencer and body each answer in their own pitch.
+      out[at] +=
+        k *
+        Math.min(1, t / 0.0008) *
+        (Math.sin(t * 6.2832 * 92) * Math.exp(-t / 0.014) +
+          0.6 * Math.sin(t * 6.2832 * 187 + 0.6) * Math.exp(-t / 0.009) +
+          0.34 * Math.sin(t * 6.2832 * 436 + 1.1) * Math.exp(-t / 0.005) +
+          gas * 0.9 * Math.exp(-t / 0.006));
+    }
+  }
+  return level(out, 0.8);
+}
+/** Noise through resonances, wound round until its end fits its beginning. */
+function sing(seed: number, seconds: number, tones: [hz: number, ring: number, level: number][], breath: number) {
+  const n = Math.floor(seconds * RATE),
+    r = dice(seed),
+    noise = Float32Array.from({ length: n }, () => r() * 2 - 1),
+    out = new Float32Array(n);
+  for (const [hz, ring, loud] of tones) {
+    const w = (6.2832 * hz) / RATE,
+      q = Math.exp(-1 / (ring * RATE)),
+      a = 2 * q * Math.cos(w),
+      b = -q * q;
+    let y1 = 0,
+      y2 = 0;
+    // The first round only fills the resonance.
+    for (let i = 0; i < n * 2; i++) {
+      const y = noise[i % n] + a * y1 + b * y2;
+      y2 = y1;
+      y1 = y;
+      if (i >= n) out[i - n] += y * loud * Math.sqrt(1 - q);
+    }
+  }
+  for (let i = 0; i < n; i++) out[i] += noise[i] * breath;
+  return level(out, 0.8);
+}
+/** Sounds that go on for as long as something lasts. */
+export const LOOPS: Record<string, (seed: number) => Wave> = {
+  /** A fire close by. */
   crackle(seed) {
     const out = make(3),
       r = dice(seed + 151);
@@ -360,7 +432,27 @@ export const VOICES: Record<string, (seed: number) => Wave> = {
     for (let i = 0; i < loop.length; i++) loop[i] *= 0.8 / top;
     return loop;
   },
+  /** An engine at idle and one at high revs. In between both are heard, faster or slower. */
+  idle: (seed) => motor(seed + 171, IDLING, 32, 1),
+  revs: (seed) => motor(seed + 181, REVVING, 96, 0.45),
+  /** Rubber on asphalt. */
+  squeal: (seed) =>
+    sing(
+      seed + 191,
+      1.7,
+      [
+        [870, 0.02, 1],
+        [1290, 0.016, 0.7],
+        [1960, 0.012, 0.35],
+        [2710, 0.008, 0.2],
+      ],
+      0.05
+    ),
 };
+/** Firings a second at which the two engine sounds were made. */
+export const IDLING = 30,
+  REVVING = 120;
+
 /** Small metal parts: a few clicks, and something that slides between them. */
 function ticks(seed: number, long: number, list: [at: number, level: number][], scrape = 0, body = 0) {
   const out = make(long),

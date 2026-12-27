@@ -3,7 +3,7 @@ import { TAGS } from '../streetPlaces';
 import type { WorldSimState } from '../vehiclePhysics';
 import { roll } from './budget';
 import { dustOf, floorAt } from './ground';
-import { BREEZE, CHIPDUST, FLASH, GROUNDDUST, MOTE, NITRO, TRAILSMOKE } from './looks';
+import { BREEZE, CHIPDUST, FLASH, GROUNDDUST, MOTE, NITRO, PAINT, STREAMER, TRAILSMOKE } from './looks';
 import type { VfxManager } from './manager';
 
 // The air of the city: dust that the wind picks up, motes in the sun, steps on a dry path, and the
@@ -37,6 +37,7 @@ export class Surroundings {
       // Rain lays the dust. Snow drifts instead.
       dry = (1 - v.wet) * (w.kind === 'fog' ? 0.3 : 1),
       rate = (0.55 * v.wind.gust + 11 * storm + 1.6 * v.snow * v.wind.gust) * dry;
+    if (storm > 0.05) this.storm(dt, storm);
     this.breeze += dt * rate * v.budget.load * Math.max(0.4, v.preset.density);
     while (this.breeze > 1) {
       this.breeze--;
@@ -51,6 +52,24 @@ export class Surroundings {
       v.puff(BREEZE, x, g.y + 0.25, z, v.wind.x * 0.6, 0.12, v.wind.z * 0.6, 0.8 + Math.random() * 0.6 + storm, loose * (1 + 2.2 * storm) * (0.6 + 0.6 * Math.random()), g.y, 0, -1, dustOf(g.kind, v.snow));
     }
   }
+  /** In a storm sand runs over the ground in long threads. */
+  private storm(dt: number, strength: number) {
+    const { v } = this,
+      wind = Math.hypot(v.wind.x, v.wind.z) || 1;
+    this.sand += dt * 30 * strength * v.budget.load * Math.max(0.4, v.preset.density);
+    while (this.sand > 1) {
+      this.sand--;
+      // They start upwind and pass through the picture.
+      const d = 3 + Math.random() * 26,
+        aside = (Math.random() - 0.5) * d * 1.8,
+        x = v.eye.at.x + v.eye.ahead.x * d + v.eye.right.x * aside - v.wind.x * 0.9,
+        z = v.eye.at.z + v.eye.ahead.z * d + v.eye.right.z * aside - v.wind.z * 0.9,
+        g = floorAt(x, z);
+      if (g.kind === 'water' || g.kind === 'floor' || v.eye.at.y > 30) continue;
+      v.puff(STREAMER, x, g.y + 0.1 + Math.random() ** 3 * 1.3, z, v.wind.x * 1.2, 0.05, v.wind.z * 1.2, 0.7 + Math.random() * 0.8, strength * Math.min(1, wind / 6) * (0.5 + 0.5 * Math.random()), g.y);
+    }
+  }
+  private sand = 0;
   /** Fine dust that shows where the sun shines through the air. */
   private sunbeams(dt: number, sim: WorldSimState, inside: boolean) {
     const { v } = this,
@@ -105,7 +124,7 @@ export class Surroundings {
       const x = p.x - s * 0.36 + c * side,
         z = p.z - c * 0.36 - s * side,
         y = p.y + 0.84;
-      v.puff(NITRO, x, y, z, p.vx, -14, p.vz, 1 + Math.random() * 0.5);
+      v.jet(NITRO, x, y, z, { dx: -s * 0.12, dy: -1, dz: -c * 0.12 }, p.vx, p.vy, p.vz, 1 + Math.random() * 0.5);
       if (Math.random() < 0.35) v.puff({ ...FLASH, tint: [0.5, 1.4, 5], life: [0.04, 0.06], size: [0.12, 0.17] }, x, y, z, p.vx, 0, p.vz);
     }
     v.lamps.burn(v.now * 3, p.x - s * 0.36, p.y + 0.4, p.z - c * 0.36, 8, 4, 9, 26, 0.4);
@@ -128,13 +147,24 @@ export class Surroundings {
       p = sim.player,
       t = TAGS.find((q) => q.id === sim.street.market.spraying!.id);
     if (!t) return;
-    const w = (Math.random() - 0.5) * 2.6,
-      dx = t.x + Math.cos(t.yaw) * w - p.x,
-      dz = t.z - Math.sin(t.yaw) * w - p.z,
-      x = p.x + Math.sin(p.yaw) * 0.7,
-      z = p.z + Math.cos(p.yaw) * 0.7;
-    if (Math.random() < dt * 45) v.puff(CHIPDUST, x, 1.4, z, dx * 4.5, (Math.random() - 0.3) * 2.6, dz * 4.5, 0.7, 0.5, 0, 0, -1, [0.06, 0.6, 0.14]);
+    const can = v.links.muzzle() ?? { x: p.x + Math.sin(p.yaw) * 0.7, y: p.y + 1.4, z: p.z + Math.cos(p.yaw) * 0.7 };
+    if (v.now > this.hiss) {
+      this.hiss = v.now + 0.3;
+      v.sound('can', can.x, can.y, can.z, 1, 0.95 + Math.random() * 0.1);
+    }
+    this.mist += dt * 60 * Math.max(0.5, v.preset.density);
+    while (this.mist > 1) {
+      this.mist--;
+      // A cone from the nozzle to the letters. The air stops it right at the wall.
+      const w = (Math.random() - 0.5) * 0.9 + Math.sin(v.now * 5) * 0.8,
+        dx = t.x + Math.cos(t.yaw) * w - can.x,
+        dz = t.z - Math.sin(t.yaw) * w - can.z,
+        k = 4.6 + Math.random();
+      v.puff(PAINT, can.x, can.y, can.z, dx * k, (Math.random() - 0.4) * 1.3, dz * k, 0.8 + Math.random() * 0.5, 0.9);
+    }
   }
+  private mist = 0;
+  private hiss = 0;
   clear() {
     this.flying = false;
     this.fall = 0;

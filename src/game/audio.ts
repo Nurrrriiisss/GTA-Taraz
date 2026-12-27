@@ -1,5 +1,6 @@
 import { INTRO_LENGTH } from './introTiming';
-import { rehearse, SoundField } from './sound/field';
+import { rehearse, SoundField, voiceOf } from './sound/field';
+import { IDLING, REVVING } from './sound/voices';
 import steppe from './music/steppe.mp3?inline';
 
 // arrival.mp3 is a clip of a commercial recording for private builds only. Release builds, and
@@ -13,7 +14,9 @@ const arrivalCue = clip['./arrival.mp3'] ?? steppe;
 export class TarazAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private engineOsc: OscillatorNode | null = null;
+  /** Two loops of the engine, for low and for high revs. */
+  private motor: Record<'idle' | 'revs', { source: AudioBufferSourceNode; gain: GainNode }> | null = null;
+  private squeal: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
   private skidGain: GainNode | null = null;
@@ -102,24 +105,25 @@ export class TarazAudioEngine {
       master.connect(ctx.destination);
       this.masterGain = master;
 
-      // Engine RPM oscillator
-      const osc = ctx.createOscillator();
-      osc.type = 'sawtooth';
-      osc.frequency.value = 58;
-
-      const filter = ctx.createBiquadFilter();
+      // The engine: a slow sound and a fast one, both turned to the present speed.
+      const filter = ctx.createBiquadFilter(),
+        eGain = ctx.createGain();
       filter.type = 'lowpass';
       filter.frequency.value = 180;
-
-      const eGain = ctx.createGain();
       eGain.gain.value = 0;
-
-      osc.connect(filter);
-      filter.connect(eGain);
-      eGain.connect(master);
-      osc.start();
-
-      this.engineOsc = osc;
+      const loop = (name: string, to: AudioNode) => {
+        const source = ctx.createBufferSource(),
+          gain = ctx.createGain();
+        source.buffer = voiceOf(name)[0];
+        source.loop = true;
+        gain.gain.value = 0;
+        source.connect(gain).connect(to);
+        source.start();
+        return { source, gain };
+      };
+      this.motor = { idle: loop('idle', filter), revs: loop('revs', filter) };
+      filter.connect(eGain).connect(master);
+      this.squeal = loop('squeal', master).gain;
       this.engineFilter = filter;
       this.engineGain = eGain;
 
@@ -194,6 +198,7 @@ export class TarazAudioEngine {
     const t = this.ctx.currentTime;
     this.engineGain?.gain.setTargetAtTime(0, t, 0.05);
     this.skidGain?.gain.setTargetAtTime(0, t, 0.05);
+    this.squeal?.gain.setTargetAtTime(0, t, 0.05);
     this.sirenGain?.gain.setTargetAtTime(0, t, 0.05);
     this.airGain?.gain.setTargetAtTime(0, t, 0.05);
     this.field?.hush();
@@ -203,7 +208,7 @@ export class TarazAudioEngine {
   public updateContinuous(
     active: boolean,
     inVehicle: boolean,
-    car: { rpm: number; load: number; shift: number; slip: number; soft: boolean },
+    car: { rpm: number; load: number; shift: number; slip: number; soft: boolean; pitch: number; on: boolean },
     wantedLevel: number,
     elapsed: number
   ): void {
@@ -216,15 +221,26 @@ export class TarazAudioEngine {
     const t = this.ctx.currentTime;
     if (inVehicle) {
       // The revs climb through each gear and drop with the next one. In between the pull is gone.
-      const { rpm, load, shift, slip, soft } = car;
-      this.engineOsc?.frequency.setTargetAtTime(38 + rpm * 148, t, 0.035);
-      this.engineFilter?.frequency.setTargetAtTime(150 + rpm * 330 + load * 190, t, 0.05);
-      this.engineGain?.gain.setTargetAtTime(shift > 0 ? 0.07 : 0.095 + load * 0.075, t, shift > 0 ? 0.02 : 0.06);
+      const { rpm, load, shift, slip, soft, pitch, on } = car;
+      const firing = (22 + rpm * 178) * pitch,
+        fast = Math.max(0, Math.min(1, (rpm - 0.18) / 0.34));
+      if (this.motor) {
+        const { idle, revs } = this.motor;
+        idle.source.playbackRate.setTargetAtTime(firing / IDLING, t, 0.035);
+        revs.source.playbackRate.setTargetAtTime(firing / REVVING, t, 0.035);
+        idle.gain.gain.setTargetAtTime(Math.cos(fast * 1.571), t, 0.04);
+        revs.gain.gain.setTargetAtTime(Math.sin(fast * 1.571), t, 0.04);
+      }
+      // Under load the throttle is open and more of the treble comes through.
+      this.engineFilter?.frequency.setTargetAtTime(260 + rpm * 900 + load * 1500 * (0.3 + rpm), t, 0.05);
+      this.engineGain?.gain.setTargetAtTime(on ? (shift > 0 ? 0.13 : 0.17 + load * 0.15) : 0, t, shift > 0 ? 0.02 : 0.06);
       // Rubber squeals on asphalt and only hisses on earth.
-      this.skidGain?.gain.setTargetAtTime(slip * (soft ? 0.035 : 0.14), t, 0.04);
+      this.skidGain?.gain.setTargetAtTime(slip * (soft ? 0.16 : 0.1), t, 0.04);
+      this.squeal?.gain.setTargetAtTime(soft ? 0 : slip ** 1.4 * 0.16, t, slip > 0.2 ? 0.03 : 0.07);
     } else {
       this.engineGain?.gain.setTargetAtTime(0, t, 0.06);
       this.skidGain?.gain.setTargetAtTime(0, t, 0.04);
+      this.squeal?.gain.setTargetAtTime(0, t, 0.04);
     }
 
     if (wantedLevel > 0) {

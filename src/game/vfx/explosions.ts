@@ -2,6 +2,7 @@ import { roll } from './budget';
 import { dustOf, floorAt } from './ground';
 import {
   AFTERGLOW,
+  COLUMN,
   DROP,
   EMBER,
   EMBERSMOKE,
@@ -103,7 +104,7 @@ export function explode(v: VfxManager, x: number, y: number, z: number, { size, 
     const k = i / soot;
     v.puff(SOOT, x + away() * 1.1 * s, y + (0.6 + r() * 1.2) * s, z + away() * 1.1 * s, away() * 1.5, 1.6 + r() * 2.6, away() * 1.5, s * (0.85 + r() * 0.55), 1 - k * 0.25, floor, 0.4 + k * 2.9);
   }
-  if (water) splash(v, x, z, 1.5 * s);
+  if (water) splash(v, x, z, 1.7 * s, 2.7);
   else if (low) {
     const tint = dustOf(kind, v.snow),
       n = roll(12 * many);
@@ -145,8 +146,8 @@ export function explode(v: VfxManager, x: number, y: number, z: number, { size, 
     for (let i = roll(2.6); i > 0; i--) v.fires.kindle(x + away() * 1.6 * s, floor, z + away() * 1.6 * s, 0.35 + r() * 0.35, 3 + r() * 4);
 }
 
-/** Something heavy strikes the river: a white column, drops and rings. */
-export function splash(v: VfxManager, x: number, z: number, size: number) {
+/** Something strikes the river: a white column, drops and rings. `force` throws it up higher. */
+export function splash(v: VfxManager, x: number, z: number, size: number, force = 1) {
   const { now } = v,
     { y } = floorAt(x, z),
     far = v.eye.distance(x, y, z),
@@ -154,10 +155,10 @@ export function splash(v: VfxManager, x: number, z: number, size: number) {
     r = Math.random,
     away = () => (r() - 0.5) * 2;
   for (let i = 0; i < 3; i++) v.marks.add(now + i * 0.22, 'ring', x, y + 0.02, z, 0, 1, 0, size * (1.3 - i * 0.25), 2.4 + size, 0.9 - i * 0.2);
-  for (let i = roll(9 * Math.min(1.4, size) * many + 1); i > 0; i--)
-    v.puff(SPRAY, x + away() * 0.3 * size, y + 0.05, z + away() * 0.3 * size, away() * 1.6 * size, (1.5 + r() * 5) * Math.sqrt(size), away() * 1.6 * size, size * (0.5 + r() * 0.6), 2.2, y);
-  for (let i = roll(26 * Math.min(1.6, size) * many); i > 0; i--)
-    v.spark(DROP, x + away() * 0.15 * size, y + 0.05, z + away() * 0.15 * size, away() * 2.4 * Math.sqrt(size), (1.5 + r() * 5.5) * Math.sqrt(size), away() * 2.4 * Math.sqrt(size), y, 0.7 + size * 0.5 * r());
+  for (let i = roll(9 * Math.min(1.4, size) * force * many + 1); i > 0; i--)
+    v.puff(force > 1 ? COLUMN : SPRAY, x + away() * 0.4 * size, y + 0.05, z + away() * 0.4 * size, away() * 1.3 * size, (1.5 + r() * 5) * Math.sqrt(size) * force, away() * 1.3 * size, size * (0.5 + r() * 0.6), 2.2, y);
+  for (let i = roll(26 * Math.min(1.6, size) * force * many); i > 0; i--)
+    v.spark(DROP, x + away() * 0.15 * size, y + 0.05, z + away() * 0.15 * size, away() * 2.4 * Math.sqrt(size * force), (1.5 + r() * 5.5) * Math.sqrt(size) * force, away() * 2.4 * Math.sqrt(size * force), y, 0.7 + size * 0.5 * r(), 0, 0.5 + force * 0.5 * r());
 }
 
 /** Fire and smoke behind a burning piece in flight. */

@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { withAir } from '../render/atmosphere';
+import { SPAN } from './dense';
 import { JOINT, JOINTS } from './kit';
 import { PART } from '../damage/anatomy';
 
@@ -23,6 +24,7 @@ export const FLAG = {
 } as const;
 
 const VERTEX = /* glsl */ `
+#define CAR_SPAN ${SPAN.toFixed(1)}
 attribute vec4 kit;
 uniform highp sampler2D uCars;uniform highp sampler2D uHinges;
 #ifdef USE_BATCHING
@@ -95,7 +97,7 @@ void carLook(){
   vCar=ivec4(kind,part,pane,row);
   if(hurt&&pane>0&&((int(carCell(row,5).w+.5)>>(pane-${24}))&1)==1)vCar.z=-pane;
   if(!hurt)vCar.w=-1;
-  vMat=CAR_KINDS[kind];vHue=hue.rgb;vGlow=vec3(0.);vSpot=spot;vWear=wear.xyz;vSoot=tint.a;
+  vMat=CAR_KINDS[kind];vHue=hue.rgb*hue.rgb*1.6;vPart=position*CAR_SPAN;vGlow=vec3(0.);vSpot=spot;vWear=wear.xyz;vSoot=tint.a;
   vDust=kind==0?1.:0.;vRim=kind==0?.55:0.;vFlash=kind==0&&(flags&${FLAG.flash})!=0?.05:0.;
   if(kind==0)vHue*=tint.rgb;
   else if(kind>=3&&kind<=6){
@@ -103,7 +105,7 @@ void carLook(){
     int which=part-${PART.lampFR};
     vHue*=kind==4?.64:.88;
     if(which>=0&&which<4&&(flags&(${FLAG.blind}<<which))!=0){power=0.;vHue*=.2;}
-    vGlow=hue.rgb*power*(1.-tint.a);
+    vGlow=hue.rgb*hue.rgb*1.6*power*(1.-tint.a);
   }
 }
 `;
@@ -206,7 +208,7 @@ export function carMaterial(u: CarUniforms, wheelTurns: number, clear = false) {
     Object.assign(shader.uniforms, u, { uCarRow: row });
     shader.vertexShader = shader.vertexShader
       .replace('#include <uv_pars_vertex>', '#include <uv_pars_vertex>\n' + VERTEX + VERTEX_LOOK)
-      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvec3 carAt=position;carPose(carAt,objectNormal);carLook();')
+      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvec3 carAt=position*CAR_SPAN;carPose(carAt,objectNormal);carLook();')
       .replace('#include <begin_vertex>', 'vec3 transformed=carAt;');
     let f = shader.fragmentShader.replace('#include <common>', '#include <common>\n' + FRAGMENT);
     for (const [a, b] of REPLACE) f = f.replace(a, b);
@@ -228,7 +230,7 @@ export function carShadow(u: CarUniforms, wheelTurns: number) {
     Object.assign(shader.uniforms, u);
     shader.vertexShader = shader.vertexShader
       .replace('#include <uv_pars_vertex>', '#include <uv_pars_vertex>\n' + VERTEX)
-      .replace('#include <begin_vertex>', 'vec3 transformed=position,carN=vec3(0.,1.,0.);carPose(transformed,carN);');
+      .replace('#include <begin_vertex>', 'vec3 transformed=position*CAR_SPAN,carN=vec3(0.,1.,0.);carPose(transformed,carN);');
   };
   m.customProgramCacheKey = () => 'car-shadow';
   return m;

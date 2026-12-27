@@ -1,4 +1,3 @@
-import { DataUtils } from 'three';
 import { PART } from '../damage/anatomy';
 import { cellOf, frameOf, type Frame } from '../damage/cage';
 import type { VehicleArchetypeId } from '../types';
@@ -14,7 +13,7 @@ export interface Dense {
   /** As it left the factory. */
   rest: Float32Array;
   normal: Int8Array;
-  hue: Uint16Array;
+  hue: Uint8Array;
   kit: Uint8Array;
   spot: Uint16Array;
   index: Uint32Array;
@@ -35,7 +34,7 @@ export interface Dense {
 export const SOFT = { rigid: 0, metal: 1, stiff: 2, inside: 3 } as const;
 
 const longest = (kind: number, inside: number, coarse: number) =>
-  coarse * (inside ? 0.75 : kind === KIND.paint ? 0.23 : kind === KIND.glass ? 0.45 : kind === KIND.sign ? 0.25 : 0.4);
+  coarse * (inside ? 0.8 : kind === KIND.paint ? 0.24 : kind === KIND.glass ? 0.45 : kind === KIND.sign ? 0.25 : 0.4);
 const RIGID = new Set<number>([PART.wheelFL, PART.wheelFR, PART.wheelRL, PART.wheelRR, JOINT.wheel, JOINT.driver]);
 
 /**
@@ -103,19 +102,30 @@ function* divide(h: Corners, coarse: number): Generator<void, Corners> {
   return out;
 }
 
-/** Bytes as the graphics card wants them. */
+/** Metres that the largest number stands for. Two bytes for a place are exact to a sixth of a millimetre. */
+export const SPAN = 5.5;
+/** Places as the graphics card gets them, `at` is the first vertex to write. */
+export function shrink(from: Float32Array, to: Int16Array, at = 0, first = 0, last = from.length / 3) {
+  const k = 32767 / SPAN;
+  for (let i = first, o = (at + first) * 4, a = first * 3; i < last; i++, o += 4, a += 3) {
+    to[o] = from[a] * k;
+    to[o + 1] = from[a + 1] * k;
+    to[o + 2] = from[a + 2] * k;
+  }
+  return to;
+}
+/** Bytes as the graphics card wants them. Colours are stored as roots, so that dark ones keep their steps. */
 export function pack(s: Soup) {
   const n = s.count,
     normal = new Int8Array(n * 4),
-    hue = new Uint16Array(n * 4),
+    hue = new Uint8Array(n * 4),
     spot = new Uint16Array(n * 2);
   for (let i = 0; i < n; i++) {
     const l = Math.hypot(s.normal[i * 3], s.normal[i * 3 + 1], s.normal[i * 3 + 2]) || 1;
     for (let c = 0; c < 3; c++) {
       normal[i * 4 + c] = Math.round((s.normal[i * 3 + c] / l) * 127);
-      hue[i * 4 + c] = DataUtils.toHalfFloat(s.hue[i * 3 + c]);
+      hue[i * 4 + c] = Math.round(Math.min(1, Math.sqrt(s.hue[i * 3 + c] / 1.6)) * 255);
     }
-    hue[i * 4 + 3] = DataUtils.toHalfFloat(1);
     for (let c = 0; c < 2; c++) spot[i * 2 + c] = Math.round(Math.max(0, Math.min(1, s.spot[i * 2 + c])) * 65535);
   }
   return { normal, hue, spot };
@@ -126,7 +136,7 @@ export function* makeDense(id: VehicleArchetypeId, heap: Corners, coarse = 1): G
   const f = frameOf(id),
     { W, L, H } = f.body,
     // A bus is cut into larger pieces than a car.
-    cut = yield* divide(heap, coarse * Math.max(1, Math.sqrt((L * (H + W)) / 5.4)));
+    cut = yield* divide(heap, coarse * Math.max(1, ((L * (H + W)) / 5.4) ** 0.6));
   yield;
   const s = yield* weldSlowly(cut);
   yield;

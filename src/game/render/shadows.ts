@@ -140,7 +140,8 @@ export class SunShadows {
     this.lightsOnly.layers.set(LIGHTS);
     this.farCamera.layers.set(STATIC);
     this.farMap = new T.WebGLRenderTarget(4, 4, { format: T.RedFormat, depthBuffer: true });
-    const depth = new T.DepthTexture(4, 4, T.UnsignedIntType);
+    // Two centimetres are fine enough for the shadow of a house, and take half the memory.
+    const depth = new T.DepthTexture(4, 4, T.UnsignedShortType);
     depth.compareFunction = T.LessEqualCompare;
     depth.minFilter = depth.magFilter = T.LinearFilter;
     this.farMap.depthTexture = depth;

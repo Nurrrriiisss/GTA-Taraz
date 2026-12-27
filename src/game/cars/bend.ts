@@ -1,7 +1,7 @@
 import { PART } from '../damage/anatomy';
 import { across, blend, breadth, reachOf, skinAt, type Frame } from '../damage/cage';
 import type { Damage, Dent } from '../damage/state';
-import { SOFT, type Dense } from './dense';
+import { SOFT, SPAN, type Dense } from './dense';
 
 // From the list of blows to the shape of the metal. The cage says how far the structure has gone. On
 // top of that every blow leaves the print of what struck: flat behind a wall, narrow around a pole.
@@ -233,7 +233,7 @@ export class Bodywork {
     dirty.fill(0);
     // What still moves from the blow before goes on from where it is.
     if (this.span.age < SETTLE) {
-      this.show(this.was);
+      this.freeze(this.was);
       for (let r = 0; r < this.runs.length; r += 2) dirty.fill(3, this.runs[r], this.runs[r + 1]);
     } else this.was.set(goal);
     for (let c = 0; c < f.count; c++) {
@@ -332,15 +332,27 @@ export class Bodywork {
   step(dt: number) {
     if (this.span.age < SETTLE) this.span.age = Math.min(SETTLE, this.span.age + dt);
   }
-  /** Writes the places as they are at this moment. `to` begins at the vertex `offset`. */
-  show(to: Float32Array, offset = 0) {
+  /** How far the metal has gone at this moment: most of the way at once, a little too far, and back to 1. */
+  private get gone() {
     const { age, over } = this.span,
-      rise = Math.min(1, age / 0.055),
-      k = age >= SETTLE ? 1 : 0.5 + 0.5 * rise * (2 - rise) + over * Math.sin(Math.PI * Math.min(1, age / SETTLE)) * (1 - age / SETTLE);
-    const { was, goal, runs } = this,
-      o = offset * 3;
+      rise = Math.min(1, age / 0.055);
+    return age >= SETTLE ? 1 : 0.5 + 0.5 * rise * (2 - rise) + over * Math.sin((Math.PI * age) / SETTLE) * (1 - age / SETTLE);
+  }
+  /** Where every vertex is at this moment, while the metal still moves. */
+  private freeze(to: Float32Array) {
+    const { was, goal, runs, gone } = this;
+    for (let r = 0; r < runs.length; r += 2) for (let i = runs[r] * 3; i < runs[r + 1] * 3; i++) to[i] = was[i] + (goal[i] - was[i]) * gone;
+  }
+  /** The same as the graphics card wants it. `at` is the place of the first vertex in the large list. */
+  show(to: Int16Array, at: number) {
+    const { was, goal, runs, gone } = this,
+      k = 32767 / SPAN;
     for (let r = 0; r < runs.length; r += 2)
-      for (let i = runs[r] * 3; i < runs[r + 1] * 3; i++) to[o + i] = was[i] + (goal[i] - was[i]) * k;
+      for (let v = runs[r], i = v * 3, o = (at + v) * 4; v < runs[r + 1]; v++, i += 3, o += 4) {
+        to[o] = (was[i] + (goal[i] - was[i]) * gone) * k;
+        to[o + 1] = (was[i + 1] + (goal[i + 1] - was[i + 1]) * gone) * k;
+        to[o + 2] = (was[i + 2] + (goal[i + 2] - was[i + 2]) * gone) * k;
+      }
   }
   /** Everything as it is now, for a part that comes off. */
   at(i: number, out: { x: number; y: number; z: number }) {

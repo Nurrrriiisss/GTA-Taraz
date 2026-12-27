@@ -181,7 +181,14 @@ export function bakeLand() {
       for (const b of TARAZ_BUILDINGS) box(c, b.x, b.z, b.w + grow, b.d + grow, b.yaw);
     }
   });
-  landTexture.needsUpdate = planTexture.needsUpdate = true;
+  // Once they are on the graphics card the two pictures are not needed here any more: 23 megabytes.
+  for (const t of [landTexture, planTexture]) {
+    t.needsUpdate = true;
+    t.onUpdate = () => {
+      const cv = t.image as HTMLCanvasElement;
+      cv.width = cv.height = 1;
+    };
+  }
   // The same map on the processor, in coarse cells: does any grass grow around here?
   const cv = document.createElement('canvas');
   cv.width = Math.ceil(LAND.w / CELL);

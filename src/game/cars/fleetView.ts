@@ -9,7 +9,7 @@ import { VEHICLE_SPECS } from '../tarazMapData';
 import type { VehicleHandlingSpec, VehicleState } from '../types';
 import type { WorldSimState } from '../vehiclePhysics';
 import { Bodywork } from './bend';
-import { makeDense, pack, type Dense } from './dense';
+import { makeDense, pack, shrink, type Dense } from './dense';
 import { fullHeap, JOINT, JOINTS, KIND, kitOf, plainHeap, type Kit } from './kit';
 import { carMaterial, carShadow, FLAG, hingeTable, TEXELS, type CarUniforms } from './paint';
 import { signSheet } from './signs';
@@ -46,9 +46,9 @@ const CARS = 176,
   PIECES = 32,
   ROWS = CARS + PIECES,
   FINE = 12,
-  PLAIN = 24,
-  /** Room for one car, in vertices and corners. */
-  ROOM = { fine: [15000, 51000], plain: [5200, 16500], piece: [1700, 5400] } as const;
+  PLAIN = 20;
+/** Room for one car, in vertices and corners. */
+export const ROOM = { fine: [13000, 41500], plain: [4700, 11700], piece: [800, 3000] } as const;
 /** Metres up to which a damaged car keeps its fine model. */
 const NEARBY = 58,
   /** Milliseconds in a frame for bending metal. The car of the player never waits. */
@@ -79,11 +79,13 @@ interface Piece {
 }
 type Models = { fine?: Dense; plain?: Dense; hurry: Partial<Record<'fine' | 'plain', () => void>> };
 
+/** Places in two bytes each, see SPAN. */
+const placesOf = (p: Float32Array) => new T.BufferAttribute(shrink(p, new Int16Array((p.length / 3) * 4)), 4, true);
 const wrap = (d: Dense) => {
   const g = new T.BufferGeometry();
-  g.setAttribute('position', new T.BufferAttribute(d.rest, 3));
+  g.setAttribute('position', placesOf(d.rest));
   g.setAttribute('normal', new T.BufferAttribute(d.normal, 4, true));
-  g.setAttribute('hue', new T.BufferAttribute(d.hue, 4));
+  g.setAttribute('hue', new T.BufferAttribute(d.hue, 4, true));
   g.setAttribute('kit', new T.BufferAttribute(d.kit, 4));
   g.setAttribute('spot', new T.BufferAttribute(d.spot, 2, true));
   g.setAttribute('wear', new T.BufferAttribute(new Uint8Array(d.count * 4), 4, true));
@@ -136,9 +138,9 @@ export class FleetView {
       const ids = k.levels.map((s) => {
         const g = new T.BufferGeometry(),
           { normal, hue, spot } = pack(s);
-        g.setAttribute('position', new T.BufferAttribute(s.position, 3));
+        g.setAttribute('position', placesOf(s.position));
         g.setAttribute('normal', new T.BufferAttribute(normal, 4, true));
-        g.setAttribute('hue', new T.BufferAttribute(hue, 4));
+        g.setAttribute('hue', new T.BufferAttribute(hue, 4, true));
         g.setAttribute('kit', new T.BufferAttribute(s.kit, 4));
         g.setAttribute('spot', new T.BufferAttribute(spot, 2, true));
         g.setAttribute('wear', new T.BufferAttribute(new Uint8Array(s.count * 4), 4, true));
@@ -148,8 +150,6 @@ export class FleetView {
       });
       this.levels.set(k.spec.name, ids as [number, number, number]);
     });
-    // Half floats look like whole numbers unless one says so.
-    Object.assign(this.batch.geometry.attributes.hue, { isFloat16BufferAttribute: true });
     const nothing = new T.BufferGeometry();
     for (const [name, a] of Object.entries(this.batch.geometry.attributes)) {
       const b = a as T.BufferAttribute;
@@ -414,8 +414,8 @@ export class FleetView {
     }
     if (!moved) return;
     work.step(dt);
-    work.show(a.position.array as Float32Array, start);
-    for (let r = 0; r < work.runs.length; r += 2) a.position.addUpdateRange((start + work.runs[r]) * 3, (work.runs[r + 1] - work.runs[r]) * 3);
+    work.show(a.position.array as Int16Array, start);
+    for (let r = 0; r < work.runs.length; r += 2) a.position.addUpdateRange((start + work.runs[r]) * 4, (work.runs[r + 1] - work.runs[r]) * 4);
     a.position.needsUpdate = true;
   }
   /** The triangles of the panes of one car, for the material one can look through. */
@@ -568,14 +568,15 @@ export class FleetView {
       position[i * 3 + 1] -= mid.y;
       position[i * 3 + 2] -= mid.z;
     }
-    g.setAttribute('position', new T.BufferAttribute(position, 3));
+    g.setAttribute('position', placesOf(position));
     g.setAttribute('normal', new T.BufferAttribute(take(work?.normal ?? dense.normal, 4, new Int8Array(n * 4)), 4, true));
-    g.setAttribute('hue', new T.BufferAttribute(take(dense.hue, 4, new Uint16Array(n * 4)), 4));
+    g.setAttribute('hue', new T.BufferAttribute(take(dense.hue, 4, new Uint8Array(n * 4)), 4, true));
     g.setAttribute('kit', new T.BufferAttribute(take(dense.kit, 4, new Uint8Array(n * 4)), 4));
     g.setAttribute('spot', new T.BufferAttribute(take(dense.spot, 2, new Uint16Array(n * 2)), 2, true));
     g.setAttribute('wear', new T.BufferAttribute(work ? take(work.wear, 4, new Uint8Array(n * 4)) : new Uint8Array(n * 4), 4, true));
     g.setIndex(index);
-    g.computeBoundingSphere();
+    g.boundingSphere = box.getBoundingSphere(new T.Sphere());
+    g.boundingSphere.center.sub(mid);
     this.batch.setGeometryAt(store.geometry, g);
     store.owner = o.id;
     const row = this.rows.pop()!,

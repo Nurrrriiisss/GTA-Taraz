@@ -117,7 +117,7 @@ export class Stage {
   private rebake() {
     this.baker = this.bake();
     this.surfaces.use(this.baker.maps);
-    landTexture.needsUpdate = planTexture.needsUpdate = true;
+    bakeLand();
     this.shadows.setTier(this.tier);
     this.probe.forget();
     this.clouds.forget();

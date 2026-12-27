@@ -168,7 +168,7 @@ tzW=tzWorld;tzN=(vec4(normal,0.)*viewMatrix).xyz;
 {
   float dust=(1.-smoothstep(.1,.85,vPart.y))*(.35+.65*tzFbm(vPart.zy*3.+vPart.x))*float(TZ_CAR);
   diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.33,.26,.18),dust*.5);
-  roughnessFactor=mix(roughnessFactor,.85,dust*.8)+(tzFbm(vPart.xz*2.3)-.5)*.1;
+  roughnessFactor=mix(roughnessFactor,.85,dust*.8)+(tzFbm(vPart.xz*2.3)-.5)*.1*min(1.,float(TZ_CAR));
   metalnessFactor*=1.-dust*.7;
 }
 #endif

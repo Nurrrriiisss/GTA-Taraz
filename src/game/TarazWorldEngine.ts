@@ -41,6 +41,8 @@ import { ChaseCamera } from './motion/camera';
 import { Cast, face } from './motion/cast';
 import { doorAt } from './motion/driving';
 import { PlayerMotion, WHEEL_TURNS } from './motion/player';
+import { FleetView, type CarScene } from './cars/fleetView';
+import { Chores } from './chores';
 import { dressBones } from './motion/skin';
 import { Crowd } from './crowd';
 import { TarazAudioEngine } from './audio';
@@ -49,9 +51,6 @@ import type { Muzzle } from './vfx/guns';
 import {
   buildNpcCharacterMesh,
   buildPlayerCharacterMesh,
-  buildCabin,
-  buildVehicleMesh,
-  clearGlass,
   shapeBody,
   type CharacterVisualRig,
   type VehicleVisualRig,
@@ -130,6 +129,10 @@ const _place = new THREE.Matrix4();
 const _raycaster = new THREE.Raycaster();
 const _tmpColor = new THREE.Color();
 
+const SHUT = [0, 0] as const,
+  /** Half the height of the normal picture, one metre away. */
+  VIEW_WIDTH = Math.tan(THREE.MathUtils.degToRad(58 / 2));
+
 export class TarazWorldEngine {
   private container: HTMLElement;
   private onHudUpdate: (snap: HudSnapshot) => void;
@@ -150,7 +153,6 @@ export class TarazWorldEngine {
   private before: Level | null = null;
 
   private sim: WorldSimState;
-  private vehicleRigs: Record<string, VehicleVisualRig> = {};
   /** Bodies of everybody in the streets, and the body of Nurislam. */
   private cast: Cast;
   private nurislam = new PlayerMotion();
@@ -276,6 +278,7 @@ export class TarazWorldEngine {
     this.renderer.setPixelRatio(this.pixelRatio());
     this.stage.post.setScale(this.governor.scale);
     this.stage.setTier(TIERS[level]);
+    this.fleet.setQuality(TIERS[level].cars);
     this.vfx.setLevel(level);
   }
 
@@ -505,6 +508,10 @@ export class TarazWorldEngine {
       (id) => this.crowd.beatOf(id)
     );
     this.arrival = new Arrival(this.nurislam.actor);
+    this.fleet = new FleetView(this.textures.contactShadowMap, TIERS[this.level].cars, this.chores, WHEEL_TURNS);
+    this.fleet.wrecked = (id) => !!this.sim.vehicles.find((v) => v.id === id)?.wreck;
+    this.fleet.prepare();
+    this.scene.add(this.fleet.root);
     this.syncVehicleRigs();
     this.syncPeople(1 / 60);
 
@@ -571,17 +578,6 @@ export class TarazWorldEngine {
 
     this.updateDayNightLighting(this.sim.phase === 'title' ? 16.6 : this.sim.timeOfDayHours);
     this.onHudUpdate(buildHudSnapshot(this.sim));
-    // One car with a clear view into the cabin, so that its shaders are ready before he opens a door.
-    const spec = VEHICLE_SPECS.silk_sedan,
-      model = buildVehicleMesh(spec, this.textures, true);
-    fuse(model.root);
-    sleepWhenHidden(model.root);
-    model.cabin = buildCabin(spec);
-    model.bodyGroup.add(model.cabin.root);
-    clearGlass(model.glass!, true);
-    model.root.visible = false;
-    this.scene.add(model.root);
-    this.spareCars.push(model);
     // Compilers work in the background while the loading screen stays up.
     this.ready = Promise.all([this.stage.warm(this.camera), this.vfx.load().catch(() => {})]).then(() => {
       if (this.disposed) return;
@@ -602,128 +598,77 @@ export class TarazWorldEngine {
     sleepWhenHidden(rig.root);
     return rig;
   }
-  // Dispatched units use recyclable meshes. Keep them attached but hidden
-  // so the normal scene teardown also releases their GPU resources.
-  private spareCars: VehicleVisualRig[] = [];
   private headlights!: ReturnType<typeof headlightPool>;
-  /** Doors swing for Nurislam and for officers who step out. His own car can be seen into. */
-  private syncDoors(rig: VehicleVisualRig, v: VehicleState, dt: number): void {
+  private fleet!: FleetView;
+  /** Work that can wait: a little of it is done in every frame. */
+  private readonly chores = new Chores();
+  /** How far the right and the left door of a car are open now. Only cars with a door in use are listed. */
+  private readonly doors = new Map<string, [right: number, left: number]>();
+  /** Doors swing for Nurislam and for officers who step out. */
+  private syncDoors(dt: number): void {
     const p = this.sim.player,
-      b = p.boarding?.car === v.id && p.boarding.stage !== 'go' ? p.boarding : undefined,
-      mine = p.inVehicleId === v.id,
-      state = (rig.doorState ??= [0, 0]);
-    let open = false;
-    for (const d of rig.doors) {
-      const i = d.side < 0 ? 0 : 1;
-      let goal = 0,
-        now = state[i];
-      if (b && b.side === d.side) now = doorAt(v, b);
-      else {
-        for (const n of this.sim.npcs)
-          if (
-            ((n.officer?.home === v.id && n.officer.emerging > 0) || n.emerging?.car === v.id) &&
-            Math.sign(fromCar(v, n).x) === d.side
-          )
-            goal = 1;
-        // Thrown open by somebody who jumps out, it falls shut again.
-        if (p.tumble?.car === v.id && p.tumble.age < 0.35 && d.side > 0) goal = 0.8;
-        now += THREE.MathUtils.clamp(goal - now, -dt * 2.9, dt * 8);
+      b = p.boarding && p.boarding.stage !== 'go' ? p.boarding : undefined,
+      busy = this.busyDoors;
+    busy.clear();
+    if (b) busy.add(b.car);
+    if (p.inVehicleId) busy.add(p.inVehicleId);
+    if (p.tumble?.car) busy.add(p.tumble.car);
+    for (const n of this.sim.npcs) {
+      if (n.emerging) busy.add(n.emerging.car);
+      if (n.officer?.home && n.officer.emerging > 0) busy.add(n.officer.home);
+    }
+    for (const id of this.doors.keys()) busy.add(id);
+    for (const id of busy) {
+      const v = this.sim.vehicles.find((q) => q.id === id);
+      if (!v) {
+        this.doors.delete(id);
+        continue;
       }
-      if (mine && d.side === (v.specId === 'city_bus' ? -1 : 1)) this.nurislam.doorOpen = now;
-      state[i] = now;
-      open ||= now > 0.004;
-      d.open(now);
+      const state = this.doors.get(id) ?? [0, 0],
+        own = b?.car === id ? b : undefined,
+        bus = v.specId === 'city_bus';
+      for (const side of [-1, 1] as const) {
+        if (bus && side > 0) continue;
+        const i = side < 0 ? 0 : 1;
+        let goal = 0,
+          now = state[i];
+        if (own && own.side === side) now = doorAt(v, own);
+        else {
+          for (const n of this.sim.npcs)
+            if (((n.officer?.home === id && n.officer.emerging > 0) || n.emerging?.car === id) && Math.sign(fromCar(v, n).x) === side) goal = 1;
+          // Thrown open by somebody who jumps out, it falls shut again.
+          if (p.tumble?.car === id && p.tumble.age < 0.35 && side > 0) goal = 0.8;
+          now += THREE.MathUtils.clamp(goal - now, -dt * 2.9, dt * 8);
+        }
+        if (p.inVehicleId === id && side === (bus ? -1 : 1)) this.nurislam.doorOpen = now;
+        state[i] = now;
+      }
+      if (state[0] > 0.002 || state[1] > 0.002) this.doors.set(id, state);
+      else this.doors.delete(id);
     }
-    const inside = mine || !!b;
-    if (rig.glass) clearGlass(rig.glass, inside && v.hp > 0);
-    if ((inside || open) && !rig.cabin && rig.glass) {
-      rig.cabin = buildCabin(vehicleSpec(v));
-      rig.bodyGroup.add(rig.cabin.root);
-    }
-    if (!rig.cabin) return;
-    rig.cabin.root.visible = inside || open;
-    if (inside) rig.cabin.wheel.rotation.z = v.steerAngle * WHEEL_TURNS;
   }
+  private readonly busyDoors = new Set<string>();
+  private readonly carScene: CarScene = {
+    eye: new THREE.Vector3(),
+    zoom: 1,
+    dt: 0,
+    night: 0,
+    doors: (v) => this.doors.get(v.id) ?? SHUT,
+    spin: (id) => this.vfx.traffic.spinOf(id),
+    tremor: (id) => this.vfx.traffic.tremor(id),
+    inside: null,
+  };
   private syncVehicleRigs(dt = this.frameTime): void {
-    const night = this.stage.night.value;
-    const aliveIds = new Set(this.sim.vehicles.map((v) => v.id));
-
-    // Remove stale rigs
-    for (const id of Object.keys(this.vehicleRigs)) {
-      if (!aliveIds.has(id)) {
-        const old = this.vehicleRigs[id];
-        old.root.visible = false;
-        this.spareCars.push(old);
-        delete this.vehicleRigs[id];
-      }
-    }
-
-    // Create missing rigs, update transforms
-    for (const v of this.sim.vehicles) {
-      let rig = this.vehicleRigs[v.id];
-      if (!rig) {
-        const spec = vehicleSpec(v);
-        const slot = this.spareCars.findIndex((r) => r.root.name === spec.name);
-        if (slot < 0) {
-          rig = buildVehicleMesh(spec, this.textures, true);
-          fuse(rig.root);
-          sleepWhenHidden(rig.root);
-          this.scene.add(rig.root);
-        } else rig = this.spareCars.splice(slot, 1)[0];
-        this.vehicleRigs[v.id] = rig;
-      }
-
-      rig.root.visible =
-        v.id === this.sim.player.inVehicleId ||
-        (v.x - this.camera.position.x) ** 2 + (v.z - this.camera.position.z) ** 2 < 310 ** 2;
-      if (!rig.root.visible) continue;
-      rig.root.position.set(v.x, v.y, v.z);
-      rig.root.rotation.y = v.yaw;
-      rig.bodyGroup.rotation.z = v.rollAngle;
-      rig.bodyGroup.rotation.x = v.pitchAngle;
-      rig.frontLeftPivot.rotation.y = -v.steerAngle;
-      rig.frontRightPivot.rotation.y = -v.steerAngle;
-
-      const extra = this.vfx.traffic.spinOf(v.id);
-      rig.wheels.forEach((w, i) => (w.rotation.x = v.wheelSpin + (i % 2 ? extra : 0)));
-      rig.bodyGroup.position.y = this.vfx.traffic.tremor(v.id);
-      this.syncDoors(rig, v, dt);
-
-      // Brake tail lights, Tulpar Garage custom paint & impact hit flash
-      rig.tailLightMaterial.emissiveIntensity = v.braking ? 7 : 0.7 + 2.2 * night;
-      const driven = v.occupiedByPlayer || v.aiRole !== 'none';
-      rig.headlightMaterial.emissiveIntensity = 0.66 + (driven ? 9 * night : 0);
-      const mats = rig.flashMaterials.length > 0 ? rig.flashMaterials : [rig.paintMaterial];
-      for (const mat of mats) {
-        if (mat === rig.paintMaterial) {
-          mat.color.setHex(v.wreck ? 0x17171a : (v.customColor ?? vehicleSpec(v).primaryColor));
-        }
-
-        if (v.flashTimer > 0) {
-          // Sparks and holes tell of a hit now. The paint only lights up a little.
-          mat.emissive.setHex(0xffffff);
-          mat.emissiveIntensity = 0.05;
-        } else {
-          mat.emissive.setHex(0x000000);
-          mat.emissiveIntensity = 0;
-        }
-      }
-
-      if (rig.sirenBar) {
-        const live = v.aiRole === 'police' || v.specId === 'taraz_ambulance';
-        const flash = Math.sin(this.sim.elapsedTime * 16) > 0;
-        (rig.sirenBar.red.material as THREE.MeshStandardMaterial).emissiveIntensity = live
-          ? flash
-            ? 9
-            : 0.3
-          : 0;
-        (rig.sirenBar.blue.material as THREE.MeshStandardMaterial).emissiveIntensity = live
-          ? flash
-            ? 0.3
-            : 9
-          : 0;
-      }
-    }
+    this.syncDoors(dt);
+    const { player } = this.sim,
+      c = this.carScene;
+    c.eye.copy(this.camera.position);
+    c.zoom = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / VIEW_WIDTH;
+    c.dt = dt;
+    c.night = this.stage.night.value;
+    // One can see into the car he sits in or is climbing into.
+    c.inside = player.inVehicleId ?? (player.boarding && player.boarding.stage !== 'go' ? player.boarding.car : null);
+    this.fleet.sync(this.sim, c);
   }
 
   private syncPeople(dt: number): void {
@@ -1779,6 +1724,7 @@ export class TarazWorldEngine {
     }
 
     this.drawScene();
+    if (this.chores.waiting) this.chores.step(this.sim.phase === 'playing' ? 1.5 : 6);
     this.scheduleNextFrame();
   };
 
@@ -1801,6 +1747,8 @@ export class TarazWorldEngine {
     window.removeEventListener('beforeunload', this.handleUnload);
 
     this.radio.dispose();
+    this.fleet.dispose();
+    this.chores.clear();
     this.vfx.dispose();
     this.audio.dispose();
     this.textures.dispose();

@@ -1,0 +1,313 @@
+import { PART } from '../damage/anatomy';
+import { across, blend, breadth, reachOf, skinAt, type Frame } from '../damage/cage';
+import type { Damage, Dent } from '../damage/state';
+import { KIND } from './kit';
+import { SOFT, type Dense } from './dense';
+
+// From the list of blows to the shape of the metal. The cage says how far the structure has gone. On
+// top of that every blow leaves the print of what struck: flat behind a wall, narrow around a pole.
+// Behind it the sheet metal folds up. Only the vertices around the new blow are worked out again.
+
+const STEPS = 32;
+/** A blow with everything prepared that is asked for thousands of vertices. */
+interface Print {
+  dent: Dent;
+  axes: Float32Array;
+  from: number;
+  to: number;
+  /** Surface of the obstacle and of the sound body, along the blow. */
+  reach: Float32Array;
+  skin: Float32Array;
+  above: boolean;
+}
+const prints = new WeakMap<Dent, Print>();
+function printOf(f: Frame, d: Dent): Print {
+  let p = prints.get(d);
+  if (p) return p;
+  const axes = new Float32Array(6),
+    above = Math.abs(d.dy) > 0.7;
+  across(d, axes);
+  const half = above ? f.body.W : breadth(f.body, d.dx, d.dz),
+    from = Math.max(-half, d.shape[0]),
+    to = Math.min(half, d.shape[d.shape.length - 2]),
+    reach = new Float32Array(STEPS + 1),
+    skin = new Float32Array(STEPS + 1);
+  let last = 0;
+  for (let i = 0; i <= STEPS; i++) {
+    const a = from + ((to - from) * i) / STEPS,
+      s = above ? -f.body.H : skinAt(f.body, d.dx, d.dz, axes[0], axes[2], a);
+    reach[i] = reachOf(d.shape, a) + d.shift;
+    skin[i] = Number.isFinite(s) ? (last = s) : last;
+  }
+  prints.set(d, (p = { dent: d, axes, from, to, reach, skin, above }));
+  return p;
+}
+const along = (list: Float32Array, k: number) => {
+  const x = Math.max(0, Math.min(STEPS - 1e-4, k * STEPS)),
+    i = x | 0;
+  return list[i] + (list[i + 1] - list[i]) * (x - i);
+};
+/** Smooth and always the same, between -1 and 1. */
+const wave = (x: number, y: number, z: number, s: number) =>
+  Math.sin(x * 11.3 + s * 37 + 1.7 * Math.sin(z * 7.1 + s * 11)) * Math.cos(y * 13.7 - z * 9.2 + s * 23 + Math.sin(x * 5.3));
+
+const _q = new Float32Array(3);
+/** One vertex: its place after all blows, and how its paint looks now. */
+function place(q: Dense, i: number, move: Float32Array, list: readonly Print[], out: Float32Array, wear: Uint8Array) {
+  const o = i * 3,
+    x0 = q.rest[o],
+    y0 = q.rest[o + 1],
+    z0 = q.rest[o + 2],
+    soft = q.soft[i];
+  if (soft === SOFT.rigid) {
+    // Wheels and the driver keep their shape and go where the body around them goes.
+    out[o] = x0;
+    out[o + 1] = y0;
+    out[o + 2] = z0;
+    return;
+  }
+  blend(q.frame, move, q.cell[i], q.share[o], q.share[o + 1], q.share[o + 2], _q, 0);
+  let x = x0 + _q[0],
+    y = y0 + _q[1],
+    z = z0 + _q[2],
+    scratch = 0,
+    bare = 0,
+    crease = 0;
+  if (soft !== SOFT.inside) {
+    const nx = q.out[o],
+      ny = q.out[o + 1],
+      nz = q.out[o + 2],
+      part = q.kit[i * 4 + 1],
+      hood = part === PART.hood || part === PART.trunk;
+    for (const p of list) {
+      const d = p.dent,
+        [ux, uy, uz, vx, vy, vz] = p.axes,
+        b = x * vx + y * vy + z * vz,
+        off = Math.max(0, d.lo - b, b - d.hi);
+      if (off > 0.3) continue;
+      const a = x * ux + y * uy + z * uz,
+        beside = Math.max(0, p.from - a, a - p.to);
+      if (beside > 0.45) continue;
+      const k = (a - p.from) / Math.max(1e-3, p.to - p.from),
+        s = x * d.dx + y * d.dy + z * d.dz,
+        // How far this place lies behind the skin of a sound car.
+        behind = Math.max(0, x0 * d.dx + y0 * d.dy + z0 * d.dz - along(p.skin, k)),
+        rim = 1 - off / 0.3,
+        // Next to the obstacle the metal is drawn in like cloth.
+        front = along(p.reach, k) - beside * 1.35;
+      if (behind > d.zone) continue;
+      const face = -(nx * d.dx + ny * d.dy + nz * d.dz),
+        need = front + Math.min(behind, 0.5) * 0.2 - s;
+      if (d.depth > 0 && need > 0) {
+        const push = Math.min(need, d.depth) * rim;
+        x += d.dx * push;
+        y += d.dy * push;
+        z += d.dz * push;
+      }
+      if (d.depth > 0.03 && soft === SOFT.metal && face < 0.6) {
+        // The surfaces that run along the blow fold up, outwards more than inwards.
+        const deep = behind / d.zone,
+          far = Math.max(0, 1 - beside / 0.45),
+          bow = Math.sin(Math.PI * Math.min(1, deep * 1.08)),
+          ripple = Math.sin((behind * 6.283) / 0.34 + d.seed * 6 + wave(x0 * 0.4, y0 * 0.3, z0 * 0.2, d.seed) * 1.6),
+          // A narrow blow wrinkles the metal around it, not the whole width of the car.
+          near = d.wide > 1 ? 1 : Math.exp(-(((a - d.a) / (d.wide * 0.5 + 0.42)) ** 2)),
+          size = Math.min(hood ? 0.2 : 0.055, d.depth * (hood ? 0.42 : 0.2)) * far * rim * near * bow * (hood ? 0.72 + 0.28 * ripple : 0.4 + 0.6 * ripple);
+        x += nx * size;
+        y += ny * size;
+        z += nz * size;
+        crease = Math.max(crease, Math.min(1, (d.depth * bow * near * (0.55 - 0.45 * ripple)) / 0.22));
+      }
+      const touch = 1 - Math.min(1, Math.max(0, x * d.dx + y * d.dy + z * d.dz - front - 0.012) / 0.06);
+      if (face > 0.15 && touch > 0 && beside < 0.12) {
+        const hard = touch * rim * (0.6 + 0.4 * wave(x0 * 2, y0 * 2, z0 * 2, d.seed));
+        if (soft === SOFT.metal && d.depth > 0) {
+          // Nothing stays flat when it has been crushed.
+          const size = Math.min(0.016, d.depth * 0.09) * wave(x0 * 1.7, y0 * 1.9, z0 * 1.6, d.seed + 0.4);
+          x += d.dx * (size + 0.008);
+          y += d.dy * (size + 0.008);
+          z += d.dz * (size + 0.008);
+        }
+        scratch = Math.max(scratch, hard * Math.min(1, 0.45 + d.depth * 4));
+        bare = Math.max(bare, hard * Math.min(1, Math.abs(d.slide) / 13 + Math.max(0, d.depth - 0.16) * 1.8));
+      }
+    }
+  }
+  // Nothing hangs below the road.
+  out[o] = x;
+  out[o + 1] = Math.max(0.045, y);
+  out[o + 2] = z;
+  wear[i * 4] = Math.max(wear[i * 4], scratch * 255);
+  wear[i * 4 + 1] = Math.max(wear[i * 4 + 1], bare * 255);
+  wear[i * 4 + 2] = crease * 255;
+}
+
+const SETTLE = 0.24;
+/** The shape of one damaged vehicle. */
+export class Bodywork {
+  /** Where every vertex is going to stay, and where it was when the last blow came. */
+  goal: Float32Array;
+  private was: Float32Array;
+  readonly normal: Int8Array;
+  readonly wear: Uint8Array;
+  private move: Float32Array;
+  private known = new WeakSet<Dent>();
+  private dirty: Uint8Array;
+  /** Stretch of vertices that is moving now, and since when. */
+  private span = { from: 0, to: 0, age: SETTLE, over: 0 };
+  constructor(readonly dense: Dense) {
+    const n = dense.count;
+    this.goal = dense.rest.slice();
+    this.was = dense.rest.slice();
+    this.normal = dense.normal.slice();
+    this.wear = new Uint8Array(n * 4);
+    this.move = new Float32Array(dense.frame.count * 3);
+    this.dirty = new Uint8Array(n);
+  }
+  reset() {
+    this.goal.set(this.dense.rest);
+    this.was.set(this.dense.rest);
+    this.normal.set(this.dense.normal);
+    this.wear.fill(0);
+    this.move.fill(0);
+    this.known = new WeakSet();
+    this.span.age = SETTLE;
+  }
+  /**
+   * Takes over what has happened to the car. Returns the stretch of vertices that changed, or null.
+   * `at once` is for cars that come into view with old damage.
+   */
+  follow(d: Damage, atOnce = false): { from: number; to: number } | null {
+    const q = this.dense,
+      f = q.frame,
+      nx = f.xs.length,
+      row = nx * f.ys.length,
+      cells = _cells.length >= f.count ? _cells : (_cells = new Uint8Array(f.count));
+    cells.fill(0, 0, f.count);
+    const mark = (n: number) => {
+      // The node belongs to the cells before it as well.
+      for (const c of [n, n - 1, n - nx, n - nx - 1, n - row, n - row - 1, n - row - nx, n - row - nx - 1]) if (c >= 0) cells[c] = 1;
+    };
+    let any = false;
+    for (let n = 0; n < f.count; n++) {
+      const o = n * 3;
+      if (Math.abs(d.move[o] - this.move[o]) + Math.abs(d.move[o + 1] - this.move[o + 1]) + Math.abs(d.move[o + 2] - this.move[o + 2]) < 6e-4) continue;
+      mark(n);
+      any = true;
+    }
+    this.move.set(d.move);
+    const list: Print[] = [];
+    let flex = 0,
+      depth = 0.02;
+    for (const dent of d.dents) {
+      const p = printOf(f, dent);
+      list.push(p);
+      if (this.known.has(dent)) continue;
+      this.known.add(dent);
+      any = true;
+      flex = Math.max(flex, dent.flex);
+      depth = Math.max(depth, dent.depth);
+      const [ux, uy, uz, vx, vy, vz] = p.axes;
+      for (let n = 0; n < f.count; n++) {
+        const x = f.rest[n * 3] + d.move[n * 3],
+          y = f.rest[n * 3 + 1] + d.move[n * 3 + 1],
+          z = f.rest[n * 3 + 2] + d.move[n * 3 + 2],
+          a = x * ux + y * uy + z * uz,
+          b = x * vx + y * vy + z * vz;
+        if (a < p.from - 0.7 || a > p.to + 0.7 || b < dent.lo - 0.75 || b > dent.hi + 0.75) continue;
+        const behind = f.rest[n * 3] * dent.dx + f.rest[n * 3 + 1] * dent.dy + f.rest[n * 3 + 2] * dent.dz - along(p.skin, (a - p.from) / Math.max(1e-3, p.to - p.from));
+        if (behind < dent.zone + 0.5) mark(n);
+      }
+    }
+    if (!any) return null;
+    const { dirty, goal } = this;
+    dirty.fill(0);
+    // What still moves from the blow before goes on from where it is.
+    if (this.span.age < SETTLE) this.show(this.was);
+    else this.was.set(goal);
+    for (let c = 0; c < f.count; c++) {
+      if (!cells[c]) continue;
+      for (let i = q.cells[c]; i < q.cells[c + 1]; i++) {
+        place(q, i, d.move, list, goal, this.wear);
+        dirty[i] = 1;
+      }
+    }
+    // The light changes on the neighbours too.
+    for (let i = 0; i < q.count; i++) {
+      if (dirty[i] !== 1) continue;
+      for (let e = q.around[i]; e < q.around[i + 1]; e++) {
+        const t = q.corners[e] * 3;
+        for (let k = 0; k < 3; k++) if (!dirty[q.index[t + k]]) dirty[q.index[t + k]] = 2;
+      }
+    }
+    let from = q.count,
+      to = 0;
+    for (let i = 0; i < q.count; i++) {
+      if (!dirty[i]) continue;
+      if (i < from) from = i;
+      to = i + 1;
+      this.shade(i);
+    }
+    const s = this.span;
+    if (s.age < SETTLE) {
+      from = Math.min(from, s.from);
+      to = Math.max(to, s.to);
+    }
+    Object.assign(s, { from, to, age: atOnce ? SETTLE : 0, over: Math.min(0.4, flex / depth) });
+    return { from, to };
+  }
+  private shade(i: number) {
+    const q = this.dense,
+      g = this.goal;
+    if (q.soft[i] === SOFT.rigid) return;
+    let nx = 0,
+      ny = 0,
+      nz = 0;
+    for (let e = q.around[i]; e < q.around[i + 1]; e++) {
+      const t = q.corners[e] * 3,
+        a = q.index[t] * 3,
+        b = q.index[t + 1] * 3,
+        c = q.index[t + 2] * 3,
+        x1 = g[b] - g[a],
+        y1 = g[b + 1] - g[a + 1],
+        z1 = g[b + 2] - g[a + 2],
+        x2 = g[c] - g[a],
+        y2 = g[c + 1] - g[a + 1],
+        z2 = g[c + 2] - g[a + 2];
+      nx += y1 * z2 - z1 * y2;
+      ny += z1 * x2 - x1 * z2;
+      nz += x1 * y2 - y1 * x2;
+    }
+    const l = Math.hypot(nx, ny, nz);
+    if (l < 1e-9) return;
+    this.normal[i * 4] = (nx / l) * 127;
+    this.normal[i * 4 + 1] = (ny / l) * 127;
+    this.normal[i * 4 + 2] = (nz / l) * 127;
+  }
+  get moving() {
+    return this.span.age < SETTLE;
+  }
+  /** Lets the metal give way: most of it at once, a little too far, and back by what is elastic. */
+  step(dt: number) {
+    if (this.span.age < SETTLE) this.span.age = Math.min(SETTLE, this.span.age + dt);
+    return this.span;
+  }
+  /** Writes the places as they are at this moment. `to` begins at the vertex `offset`. */
+  show(to: Float32Array, offset = 0) {
+    const { from, to: end, age, over } = this.span,
+      rise = Math.min(1, age / 0.055),
+      k = age >= SETTLE ? 1 : 0.5 + 0.5 * rise * (2 - rise) + over * Math.sin(Math.PI * Math.min(1, age / SETTLE)) * (1 - age / SETTLE);
+    const { was, goal } = this,
+      o = offset * 3;
+    for (let i = from * 3; i < end * 3; i++) to[o + i] = was[i] + (goal[i] - was[i]) * k;
+  }
+  /** Everything as it is now, for a part that comes off. */
+  at(i: number, out: { x: number; y: number; z: number }) {
+    out.x = this.goal[i * 3];
+    out.y = this.goal[i * 3 + 1];
+    out.z = this.goal[i * 3 + 2];
+    return out;
+  }
+}
+let _cells = new Uint8Array(300);
+export const isMetal = (kind: number) => kind === KIND.paint || kind === KIND.trim;

@@ -202,7 +202,7 @@ const _axes = new Float32Array(6),
   _move = new Float32Array(3);
 
 /** Where the body begins when one comes along d at `a` across, before any damage. */
-function skinAt(b: Anatomy, dx: number, dz: number, ux: number, uz: number, a: number) {
+export function skinAt(b: Anatomy, dx: number, dz: number, ux: number, uz: number, a: number) {
   // Enter the rectangle W by L along (dx, dz), on the line through a times u.
   const ox = ux * a,
     oz = uz * a;

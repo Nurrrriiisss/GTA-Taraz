@@ -1190,7 +1190,6 @@ function bump(sim: WorldSimState, v: VehicleState, hitSpeed: number) {
   const dmg = Math.round((hitSpeed - 4.0) * 1.4);
   if (dmg <= 0) return;
   v.hp = Math.max(0, v.hp - dmg);
-  v.flashTimer = 0.08;
   sim.cameraTrauma = Math.min(1, sim.cameraTrauma + clamp(hitSpeed / 26, 0.2, 0.7));
   if (hitSpeed > 12) {
     sim.hitstopTimer = 0.04;
@@ -1571,8 +1570,6 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
           const impactSpeed = -velAlongNormal;
           if (impactSpeed > 4.5 && (a.occupiedByPlayer || b.occupiedByPlayer)) {
             sim.cameraTrauma = Math.min(1, sim.cameraTrauma + clamp(impactSpeed / 22, 0.25, 0.85));
-            a.flashTimer = 0.08;
-            b.flashTimer = 0.08;
 
             const playerCar = a.occupiedByPlayer ? a : b;
             const otherCar = a.occupiedByPlayer ? b : a;

@@ -2,6 +2,7 @@
 // shop markers, graffiti, the jetpack, the parachute, rain, snow and dust.
 import * as T from 'three';
 import { currentRoom } from './interiors';
+import { at, REST } from './motion/skeleton';
 import { Sculpt } from './sculpt';
 import { SPOTS, TAGS, type SpotKind } from './streetPlaces';
 import type { WeaponId } from './arsenal';
@@ -340,6 +341,7 @@ export class StreetFx {
     (['pistol', 'smg', 'shotgun', 'rifle', 'rocket', 'spray'] as const).map((id) => [id, weaponMesh(id)])
   ) as Record<string, T.Mesh>;
   private hand = new T.Group();
+  private hands: T.Object3D[] = [];
   private flash = new T.Mesh(
     new T.OctahedronGeometry(0.16),
     new T.MeshBasicMaterial({ color: 0xffdf72, toneMapped: false })
@@ -370,7 +372,7 @@ export class StreetFx {
     this.hand.add(...Object.values(this.weapons), this.flash);
     // Empty hands until update() knows what is held. The arrival never calls it.
     for (const o of this.hand.children) o.visible = false;
-    this.hand.position.set(0, -0.275, 0.015);
+    this.hand.position.set(0, -0.04, 0.015);
     this.flash.visible = false;
     const trace = new T.BoxGeometry(0.03, 0.03, 1).translate(0, 0, 0.5),
       glow = new T.MeshBasicMaterial({
@@ -511,55 +513,24 @@ export class StreetFx {
     });
   }
   /** Call again whenever the player's model is rebuilt. */
-  // The rig's names are mirrored: its left side is at -X, which is Nurislam's right hand.
   attach(rig: CharacterVisualRig) {
-    rig.leftForearm.add(this.hand);
-    rig.upperBody.add(this.pack);
-  }
-  /** Raise the arms into a shooting stance. */
-  pose(sim: WorldSimState, rig: CharacterVisualRig) {
-    const a = sim.street.arms,
-      long = a.held === 'rifle' || a.held === 'shotgun' || a.held === 'smg' || a.held === 'rocket';
-    if (a.held === 'fists') return;
-    if (a.held === 'spray') {
-      if (!sim.street.market.spraying) return;
-      rig.leftArm.rotation.set(
-        -1.5 + Math.sin(sim.elapsedTime * 7) * 0.35,
-        0,
-        -(-0.15 + Math.cos(sim.elapsedTime * 5) * 0.35)
-      );
-      rig.leftForearm.rotation.x = -0.15;
-      return;
-    }
-    const up = a.aiming || a.ready > 0 || a.target !== null;
-    if (a.reload > 0) {
-      rig.leftArm.rotation.set(-0.95, 0, 0.2);
-      rig.leftForearm.rotation.x = -0.75;
-      rig.rightArm.rotation.set(-0.85 + Math.sin(sim.elapsedTime * 13) * 0.2, 0, -0.5);
-      rig.rightForearm.rotation.x = -0.9;
-    } else if (up) {
-      const lift = a.pitch + a.recoil * 0.09;
-      rig.upperBody.rotation.set(0.05, long ? -0.2 : -0.08, 0);
-      rig.leftArm.rotation.set(-1.5 - lift, 0, long ? 0.28 : 0.12);
-      rig.leftForearm.rotation.x = -0.06;
-      rig.rightArm.rotation.set(-1.32 - lift, 0, long ? -0.62 : -0.5);
-      rig.rightForearm.rotation.x = long ? -0.35 : -0.5;
-    } else {
-      rig.leftArm.rotation.x = long ? -0.62 : -0.35;
-      rig.leftArm.rotation.z = 0.1;
-      rig.leftForearm.rotation.x = long ? -0.95 : -0.55;
-      if (long) {
-        rig.rightArm.rotation.set(-0.72, 0, -0.55);
-        rig.rightForearm.rotation.x = -0.75;
-      }
-    }
+    this.hands = [rig.bones[at.handR], rig.bones[at.handL]];
+    this.hands[0].add(this.hand);
+    // The pack was drawn from the ground up. Hang it on the rib cage.
+    this.pack.position.copy(REST[at.chest]).negate();
+    rig.flesh[at.chest].add(this.pack);
   }
   update(sim: WorldSimState, dt: number, camera: T.Camera, wind: number) {
     const a = sim.street.arms,
       p = sim.player,
       f = sim.street.flight;
-    for (const [id, mesh] of Object.entries(this.weapons)) mesh.visible = a.held === id;
-    this.flash.visible = a.flash > 0 && !p.inVehicleId;
+    // Behind a wheel the gun stays out of sight until it is needed.
+    const drawn = !p.inVehicleId || a.ready > 0 || a.aiming;
+    // A driver keeps the right hand on the wheel and shoots with the left.
+    const holder = this.hands[p.inVehicleId ? 1 : 0];
+    if (holder && this.hand.parent !== holder) holder.add(this.hand);
+    for (const [id, mesh] of Object.entries(this.weapons)) mesh.visible = drawn && a.held === id;
+    this.flash.visible = a.flash > 0 && drawn;
     if (this.flash.visible) {
       this.flash.position.set(0, muzzle[a.held] ?? -0.3, 0.09);
       this.flash.rotation.y = a.flash * 90;

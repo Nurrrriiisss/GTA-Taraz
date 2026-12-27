@@ -429,7 +429,6 @@ function theatre(k: Mason) {
   for (let i = 1; i < 6; i++) k.box(0, i * 1.9, 11, 30.4, 0.14, 0.28, 0xdfe6e8);
   for (let i = -2; i <= 2; i++) k.box(i * 2.5, 0.05, 11.24, 2, 3, 0.16, 0x16344a, 'glass');
   k.box(0, 3.6, 12, 14.5, 0.35, 3, grey);
-  for (let i = 0; i < 3; i++) k.box(0, 0, front + 0.6 - i * 0.6, 32, 0.12 + i * 0.12, 0.6, 0xb8b3a9);
   k.letters('ТЕАТР', 4.6, 11.8, front + 0.08, 1.9, '#ffcb1f');
   // Comedy and tragedy
   for (const [x, up] of [
@@ -537,7 +536,6 @@ function akimat(k: Mason) {
     new T.CylinderGeometry(0.36, 0.36, 0.09, 16).rotateX(Math.PI / 2).translate(1.35, 22.65, 4.6),
     0xffd23c
   );
-  for (let i = 0; i < 3; i++) k.box(0, 0, 8.6 - i * 0.5, 14, 0.1 + i * 0.1, 0.5, 0xc4bcae);
 }
 function hip(w: number, d: number, h: number) {
   const g = new T.BoxGeometry(w, h, d).translate(0, h / 2, 0).toNonIndexed(),
@@ -551,8 +549,6 @@ function hip(w: number, d: number, h: number) {
 function rider(k: Mason) {
   const granite = 0x7d4338,
     bronze = 0x4a4136;
-  k.box(0, 0, 0, 9.8, 0.24, 9.2, 0xb9aea0);
-  k.box(0, 0.24, 0, 8, 0.24, 7.6, 0xa89c8d);
   k.box(0, 0.48, 0, 5.4, 1, 6.2, granite);
   k.box(0, 1.4, 0, 3.4, 6.1, 4.8, granite);
   k.box(0, 7.5, 0, 4, 0.5, 5.4, 0x613027);
@@ -706,7 +702,6 @@ function hibatulla(k: Mason) {
     k.box(s * 8.9, 3.1, 6, 5, 0.3, 1.9, band);
   }
   k.letters('Һибатулла Тарази мешіті', 0, 9.5, 9.76, 0.62, '#24409c');
-  for (let i = 0; i < 4; i++) k.box(0, 0, 11.6 - i * 0.5, 5.6 - i * 0.2, 0.07 + i * 0.07, 0.5, 0xb5b2ac);
 }
 
 function brickMosque(k: Mason) {
@@ -999,6 +994,7 @@ const builders: Record<string, (k: Mason) => void> = {
 export function buildLandmark(site: Site, shadows = true) {
   const k = new Mason();
   builders[site.id](k);
+  for (const [u, v, w, d, h, color] of site.steps ?? []) k.box(u, 0, v, w, h, d, color);
   const root = k.finish(shadows);
   root.name = site.name;
   root.position.set(site.x, 0, site.z);

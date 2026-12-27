@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const still = new T.Matrix4();
 /** Which vertices are bare skin: those painted in the skin colour, darker or lighter. */
-function markFlesh(g: T.BufferGeometry, skin: number) {
+export function markFlesh(g: T.BufferGeometry, skin: number) {
   const tone = new T.Color(skin),
     c = g.attributes.color,
     flesh = new Uint8Array(c.count),

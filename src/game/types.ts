@@ -1,3 +1,4 @@
+import type { Stay } from './gatherings';
 export type GamePhase = 'title' | 'intro' | 'playing' | 'paused' | 'gameover';
 
 export type GameOutcome = 'none' | 'victory' | 'wrecked' | 'busted';
@@ -110,6 +111,14 @@ export interface PlayerFootState {
   shoveX?: number;
   shoveZ?: number;
   carHitCooldown?: number;
+  /** Weight of the body: run-up, take-off and landing. See footing.ts. */
+  footing?: import('./footing').Footing;
+  /** On the way into or out of a vehicle. */
+  /** On the way to a bench. */
+  resting?: import('./resting').Resting;
+  boarding?: import('./boarding').Boarding;
+  /** Knocked over: seconds since, and seconds until he is back on his feet. */
+  tumble?: { age: number; left: number; car?: string };
 }
 
 export type NpcRole = 'friend' | 'citizen';
@@ -137,6 +146,12 @@ export interface NpcState {
   routeId?: number;
   impact?: import('./combat').Impact;
   reaction?: import('./combat').Reaction;
+  /** Climbing out of a vehicle at this moment, with the seconds that are left. */
+  emerging?: { car: string; left: number };
+  /** Somebody who keeps to one place, alone or in conversation. */
+  stay?: Stay;
+  /** Seconds of walking left before a passer-by stops for a moment. */
+  stroll?: number;
   id: string;
   name: string;
   role: NpcRole;
@@ -337,6 +352,8 @@ export interface InputState {
   handbrake: boolean;
   descend?: boolean;
   sprint: boolean;
+  /** Stroll instead of jogging. */
+  walk?: boolean;
   interactJustPressed: boolean;
   jumpJustPressed?: boolean;
   sitJustPressed?: boolean;

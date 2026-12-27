@@ -26,6 +26,8 @@ export interface Tier {
   /** Streets reflect the city in the rain, not only the river. */
   wetMirror: boolean;
   grass: number;
+  /** Passers-by drawn as full figures, and how close they have to be in metres. */
+  people: { most: number; reach: number };
   /** Full detail, then the simplified city up to the haze, in metres. */
   range: number;
   horizon: number;
@@ -52,6 +54,7 @@ export const TIERS: Record<Level, Tier> = {
     mirror: 0,
     wetMirror: false,
     grass: 0,
+    people: { most: 6, reach: 11 },
     range: 230,
     horizon: 1100,
     detail: 90,
@@ -74,6 +77,7 @@ export const TIERS: Record<Level, Tier> = {
     mirror: 0.34,
     wetMirror: false,
     grass: 5000,
+    people: { most: 10, reach: 17 },
     range: 300,
     horizon: 1600,
     detail: 150,
@@ -96,6 +100,7 @@ export const TIERS: Record<Level, Tier> = {
     mirror: 0.5,
     wetMirror: true,
     grass: 14000,
+    people: { most: 14, reach: 24 },
     range: 400,
     horizon: 2400,
     detail: 260,

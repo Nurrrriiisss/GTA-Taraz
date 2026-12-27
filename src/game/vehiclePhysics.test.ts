@@ -57,6 +57,8 @@ import {
   createArchitecturalBoxGeometry,
   NPC_APPEARANCES,
 } from './models';
+import { fromCar } from './bodywork';
+import { getIn, getOut } from './testkit';
 import type { InputState } from './types';
 
 const IDLE_INPUT: InputState = {
@@ -138,14 +140,17 @@ test('Exiting and entering nearby vehicle toggles on-foot mode', () => {
   const sim = createInitialSimState('playing');
   assert.ok(getPlayerVehicle(sim) !== null);
 
-  // Exit car
-  stepSimulation(sim, { ...IDLE_INPUT, interactJustPressed: true }, 1 / 60);
+  // Exit car. He is on foot at once, and has his hands free about a second later.
+  const car = getPlayerVehicle(sim)!;
+  assert.ok(getOut(sim) < 1.5);
   assert.equal(getPlayerVehicle(sim), null);
+  // The driver's door is on the left.
+  assert.ok(fromCar(car, sim.player).x > VEHICLE_SPECS[car.specId].width / 2);
 
   // Walk forward a short step, then re-enter car
   stepSimulation(sim, { ...IDLE_INPUT, forward: true }, 0.1);
-  stepSimulation(sim, { ...IDLE_INPUT, interactJustPressed: true }, 1 / 60);
-  assert.ok(getPlayerVehicle(sim) !== null);
+  assert.ok(getIn(sim) < 2.5);
+  assert.equal(getPlayerVehicle(sim), car);
 });
 
 test('Mission checkpoints complete mission, award KZT, and advance to victory', () => {
@@ -305,7 +310,7 @@ test('Friends greet & interact while street citizens walk without interaction tr
   assert.equal(sim.activeDialogue, null, 'Street citizens must not auto-trigger dialogue');
 
   // Exit car beside citizen: no citizen [E] prompt
-  stepSimulation(sim, { ...IDLE_INPUT, interactJustPressed: true }, 1 / 60);
+  getOut(sim);
   sim.player.x = citizen.x;
   sim.player.z = citizen.z + 1.5;
   let snap = buildHudSnapshot(sim);
@@ -343,11 +348,14 @@ test('Friends greet & interact while street citizens walk without interaction tr
 test('Nurislam can jump, sit on Taraz benches, and interact with friends and venues', () => {
   const sim = createInitialSimState('playing');
   // Exit car onto the arrival area
-  stepSimulation(sim, { ...IDLE_INPUT, interactJustPressed: true }, 1 / 60);
+  getOut(sim);
   assert.equal(getPlayerVehicle(sim), null);
 
   // 1. Jump with [Space]
   stepSimulation(sim, { ...IDLE_INPUT, jumpJustPressed: true }, 1 / 30);
+  // The knees bend for a tenth of a second before he takes off.
+  assert.equal(sim.player.isGrounded, true);
+  for (let i = 0; i < 4; i++) stepSimulation(sim, IDLE_INPUT, 1 / 30);
   assert.equal(sim.player.isGrounded, false);
   for (let i = 0; i < 6; i++) {
     stepSimulation(sim, IDLE_INPUT, 1 / 30);
@@ -364,6 +372,13 @@ test('Nurislam can jump, sit on Taraz benches, and interact with friends and ven
   sim.player.x = bench.x + 1.0;
   sim.player.z = bench.z;
   stepSimulation(sim, { ...IDLE_INPUT, sitJustPressed: true }, 1 / 30);
+  // He steps up to it and turns round first, without a jump.
+  assert.equal(sim.player.isSitting, false);
+  for (let i = 0; i < 60 && !sim.player.isSitting; i++) {
+    const { x, z } = sim.player;
+    stepSimulation(sim, IDLE_INPUT, 1 / 30);
+    if (!sim.player.isSitting) assert.ok(Math.hypot(sim.player.x - x, sim.player.z - z) < 0.2);
+  }
   assert.equal(sim.player.isSitting, true);
   assert.equal(sim.player.sitBenchLabel, bench.label);
   assert.equal(sim.player.x, bench.x);
@@ -562,7 +577,7 @@ test('Silk Road Pack: Nitro, Tulpar Garage, Stunt Ramps, Coins, Squad [G], Taxi 
   assert.ok(sim.cashKzt >= cashBeforeCoin + 5000);
 
   // 6. Squad [G] recruitment & riding together
-  stepSimulation(sim, { ...IDLE_INPUT, interactJustPressed: true }, 1 / 60); // exit car
+  getOut(sim); // exit car
   const dimash = sim.npcs.find((n) => n.name === 'Dimash')!;
   sim.player.x = dimash.x - 1.5;
   sim.player.z = dimash.z;
@@ -572,7 +587,7 @@ test('Silk Road Pack: Nitro, Tulpar Garage, Stunt Ramps, Coins, Squad [G], Taxi 
   const taxi = sim.vehicles.find((v) => v.specId === 'taraz_taxi')!;
   sim.player.x = taxi.x + 1.5;
   sim.player.z = taxi.z;
-  stepSimulation(sim, { ...IDLE_INPUT, interactJustPressed: true }, 1 / 30);
+  getIn(sim);
   stepSimulation(sim, IDLE_INPUT, 1 / 30);
   assert.equal(dimash.inPlayerVehicle, true, 'Recruited squadmate rides inside player car');
 
@@ -636,7 +651,7 @@ test('Silk Road Supplement Pack II: Hydraulics, Armor/Pickups, Safehouse & Stree
   assert.equal(sim.player.hp, sim.player.maxHp, 'First Aid pickup restores full health');
 
   // 5. Student Safehouse [E] heals, advances clock +6h, and clears Wanted
-  stepSimulation(sim, { ...IDLE_INPUT, interactJustPressed: true }, 1 / 30); // exit car
+  getOut(sim); // exit car
   const safehouse = TARAZ_VENUES.find((v) => v.id === 'venue_safehouse')!;
   sim.player.x = safehouse.x;
   sim.player.z = safehouse.z;
@@ -654,7 +669,7 @@ test('Silk Road Supplement Pack II: Hydraulics, Armor/Pickups, Safehouse & Stree
   // 6. Street Race [T] checkpoints & prize
   sim.player.x = car.x + 1.5;
   sim.player.z = car.z;
-  stepSimulation(sim, { ...IDLE_INPUT, interactJustPressed: true }, 1 / 30); // re-enter car
+  getIn(sim); // re-enter car
   car.x = TARAZ_STREET_RACE_START.x;
   car.z = TARAZ_STREET_RACE_START.z;
   car.vx = 0;
@@ -818,7 +833,7 @@ test('Bekzat wears glasses while Dimash has brown skin, no glasses, and an AK-47
 test('On-foot hitting system punches nearby NPCs and vehicles, awards Muscle & Wanted heat', () => {
   const sim = createInitialSimState('playing');
   // Exit car onto the arrival area
-  stepSimulation(sim, { ...IDLE_INPUT, interactJustPressed: true }, 1 / 60);
+  getOut(sim);
   assert.equal(getPlayerVehicle(sim), null);
 
   const npc = sim.npcs.find((n) => n.role === 'citizen')!;
@@ -861,7 +876,7 @@ test('On-foot hitting system punches nearby NPCs and vehicles, awards Muscle & W
 
 test('Repeated hitting drains NPC health until they die, drop cash, and stay dead on the ground', () => {
   const sim = createInitialSimState('playing');
-  stepSimulation(sim, { ...IDLE_INPUT, interactJustPressed: true }, 1 / 60);
+  getOut(sim);
 
   const npc = sim.npcs.find((n) => n.role === 'citizen')!;
   const initialCash = sim.cashKzt;
@@ -969,7 +984,7 @@ test('Friends (Damir, Dimash, Bekzat) are invincible to punches and vehicle impa
   assert.equal(sim.wantedLevel, 0, 'Touching a friend must not raise Wanted stars');
 
   // 2. Exit vehicle and repeatedly punch Damir & Bekzat
-  stepSimulation(sim, { ...IDLE_INPUT, interactJustPressed: true }, 1 / 60);
+  getOut(sim);
   for (const friend of [damir, bekzat]) {
     for (let hit = 0; hit < 5; hit++) {
       for (let t = 0; t < 16; t++) {

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { crowdPaths, walkAt } from './crowd';
+import { speaks } from './gatherings';
 import { BUSINESSES } from './places';
 import {
   LOCAL_PLACES,
@@ -66,4 +67,47 @@ test('Named residents answer independently from storefront prompts', () => {
   sim.player.inVehicleId = null;
   assert.ok(getNearbyInteractPrompt(resident.x, resident.z, sim.npcs)?.includes(resident.name));
   assert.equal(interactWithNearestNpcOrVenue(sim.player, sim.npcs, 2000).dialogue?.npcId, resident.id);
+});
+
+test('People meet beside the pavements: they face each other and take turns to speak', () => {
+  const paths = crowdPaths(buildCollisionAABBs()),
+    stays = paths.filter((r) => r.stay),
+    groups = new Map<number, typeof stays>();
+  for (const r of stays) if (r.stay!.chat) groups.set(r.stay!.chat.group, [...(groups.get(r.stay!.chat.group) ?? []), r]);
+  assert.ok(groups.size > 200, 'groups: ' + groups.size);
+  assert.ok(stays.length < paths.length * 0.4);
+  let near = 0;
+  for (const [, seats] of groups) {
+    const c = seats[0].stay!.chat!;
+    assert.equal(seats.length, c.size);
+    if (Math.hypot(c.x + 20, c.z - 495) < 60) near++;
+    for (const r of seats) {
+      const to = Math.atan2(c.x - r.x, c.z - r.z) - r.stay!.yaw;
+      assert.ok(Math.cos(to) > 0.95);
+      assert.ok(Math.hypot(c.x - r.x, c.z - r.z) < 0.7);
+    }
+    for (let t = 0; t < 30; t += 0.7) assert.equal(seats.filter((r) => speaks(r.stay!.chat!, t)).length, 1);
+  }
+  assert.ok(near >= 4, 'on the station square: ' + near);
+  // Over a minute everybody has said something, and groups do not change speaker together.
+  const [a, b] = [...groups.values()].filter((g) => g.length === 3);
+  assert.equal(new Set(Array.from({ length: 120 }, (_, i) => a.findIndex((r) => speaks(r.stay!.chat!, i / 2)))).size, 3);
+  const turns = (g: typeof a) => Array.from({ length: 200 }, (_, i) => g.findIndex((r) => speaks(r.stay!.chat!, i / 10))).join('');
+  assert.notEqual(turns(a), turns(b));
+});
+test('Passers-by stop now and then on their way and never jump', () => {
+  const paths = crowdPaths(buildCollisionAABBs()).filter((r) => !r.stay && r.len > 20);
+  let stops = 0;
+  for (const r of paths.slice(0, 60)) {
+    let last = walkAt(r, 0),
+      stopped = false;
+    for (let t = 0.05; t < 60; t += 0.05) {
+      const now = walkAt(r, t);
+      assert.ok(Math.hypot(now.x - last.x, now.z - last.z) < 0.1);
+      stopped ||= !!now.wait;
+      last = now;
+    }
+    if (stopped) stops++;
+  }
+  assert.ok(stops > 10 && stops < 40, String(stops));
 });

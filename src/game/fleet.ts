@@ -1,6 +1,8 @@
 import * as T from 'three';
+import { cabOf, panesOf, profiles, sillOf, type Cab } from './bodywork';
 import { Sculpt, type P } from './sculpt';
-import type { VehicleHandlingSpec, VehicleArchetypeId } from './types';
+import type { VehicleHandlingSpec } from './types';
+export { wheelRadius } from './bodywork';
 import type { ProceduralTextureSet } from './textures';
 
 export interface VehicleVisualRig {
@@ -14,29 +16,24 @@ export interface VehicleVisualRig {
   frontRightPivot: T.Group;
   wheels: T.Group[];
   sirenBar?: { red: T.Mesh; blue: T.Mesh };
+  glass?: T.MeshStandardMaterial;
+  /** Right and left front door. */
+  doors: Door[];
+  /** Seats, dashboard and steering wheel. Built the first time somebody looks inside. */
+  cabin?: { root: T.Group; wheel: T.Group };
+  /** How far the right and the left door are open now. */
+  doorState?: [number, number];
+}
+export interface Door {
+  /** -1 on the right side of the vehicle, 1 on the left. */
+  side: -1 | 1;
+  /** 0 shut, 1 wide open. */
+  open: (amount: number) => void;
+  /** Moves with the door. The outer handle lies at `grip`, seen from here. */
+  leaf: T.Group;
+  grip: T.Vector3;
 }
 
-// Profile stations are fractions of half the body length, with +Z forward.
-// Rear glass foot, rear roof, front roof, windscreen foot, belt, axle offset, wheel radius.
-type Profile = [number, number, number, number, number, number, number];
-const profiles: Record<VehicleArchetypeId, Profile> = {
-  silk_sedan: [-0.76, -0.42, 0.15, 0.52, 0.925, 0.614, 0.349],
-  taraz_taxi: [-0.81, -0.48, 0.19, 0.54, 0.955, 0.632, 0.335],
-  steppe_suv: [-0.94, -0.86, 0.31, 0.61, 1.135, 0.639, 0.425],
-  tolebi_gt: [-0.81, -0.34, 0.074, 0.45, 0.845, 0.635, 0.36],
-  patrol_cruiser: [-0.71, -0.45, 0.19, 0.535, 0.97, 0.623, 0.36],
-  hatch_sport: [-0.92, -0.77, 0.18, 0.59, 0.912, 0.633, 0.34],
-  steppe_pickup: [-0.22, -0.16, 0.28, 0.586, 1.154, 0.64, 0.422],
-  marshrutka_van: [-0.97, -0.934, 0.529, 0.807, 1.081, 0.646, 0.362],
-  bazaar_delivery: [0.16, 0.19, 0.55, 0.84, 1.093, 0.63, 0.372],
-  silk_racer: [-0.68, -0.335, 0.047, 0.552, 0.799, 0.666, 0.342],
-  taraz_ambulance: [-0.975, -0.955, 0.47, 0.804, 1.142, 0.621, 0.37],
-  city_bus: [-0.984, -0.975, 0.931, 0.988, 1.045, 0.597, 0.46],
-  // Two-wheelers only use the last pair: axle offset and wheel radius.
-  steppe_bike: [0, 0, 0, 0, 0, 0.66, 0.32],
-  city_bmx: [0, 0, 0, 0, 0, 0.66, 0.265],
-};
-export const wheelRadius = (id: VehicleArchetypeId) => profiles[id][6];
 const white = 0xffffff,
   black = 0x101622,
   rubber = 0x1c2129,
@@ -110,7 +107,9 @@ function lettering(
   z: number,
   yaw: number,
   bg: string,
-  fg: string
+  fg: string,
+  /** Where the door begins, and what the part on the door hangs on. */
+  seam?: [z: number, door: T.Object3D]
 ) {
   if (typeof document === 'undefined') return;
   const canvas = document.createElement('canvas');
@@ -127,14 +126,26 @@ function lettering(
   const texture = new T.CanvasTexture(canvas);
   texture.colorSpace = T.SRGBColorSpace;
   texture.anisotropy = 4;
-  const m = new T.Mesh(
-    new T.PlaneGeometry(w, h),
-    new T.MeshBasicMaterial({ map: texture, toneMapped: false })
-  );
-  m.name = label;
-  m.position.set(x, y, z);
-  m.rotation.y = yaw;
-  parent.add(m);
+  const paint = new T.MeshBasicMaterial({ map: texture, toneMapped: false });
+  /** The part of the sign between two places along the vehicle. */
+  const piece = (to: T.Object3D, z0: number, z1: number) => {
+    const g = new T.PlaneGeometry(seam ? z1 - z0 : w, h);
+    if (seam) {
+      // On the left side the text starts at the front, on the right side at the back.
+      const uv = g.attributes.uv,
+        at = (q: number) => (x > 0 ? (z + w / 2 - q) / w : (q - z + w / 2) / w),
+        [a, b] = x > 0 ? [at(z1), at(z0)] : [at(z0), at(z1)];
+      for (let i = 0; i < uv.count; i++) uv.setX(i, a + (b - a) * uv.getX(i));
+    }
+    const m = new T.Mesh(g, paint);
+    m.name = label;
+    m.position.set(x, y, seam ? (z0 + z1) / 2 : z).sub(to.position);
+    m.rotation.y = yaw;
+    to.add(m);
+  };
+  if (!seam) return piece(parent, 0, 0);
+  piece(parent, z - w / 2, seam[0]);
+  piece(seam[1], seam[0], z + w / 2);
 }
 
 export function buildVehicleMesh(
@@ -171,12 +182,25 @@ export function buildVehicleMesh(
     topRear = L * roofBack,
     topFront = L * roofFront,
     ax = L * axle;
-  const sill = bus ? 0.24 : sports ? 0.145 : truck || suv ? 0.29 : 0.197;
+  const sill = sillOf(id),
+    cab = cabOf(id),
+    { back, hinge } = cab.door;
+  /** Outer skin, fittings and window of the front doors, right and left. */
+  const leaves = [-1, 1].map(() => ({ paint: new Sculpt(), trim: new Sculpt(), glass: new Sculpt() }));
+  const leafOf = (s: number) => leaves[s < 0 ? 0 : 1];
   const paint = new Sculpt(),
     trim = new Sculpt(),
     glass = new Sculpt(),
     light = new Sculpt(),
     tails = new Sculpt();
+  // The doors turn around their front edge.
+  const roots = [-1, 1].map((s) => {
+    const g = new T.Group();
+    g.name = s < 0 ? 'Door right' : 'Door left';
+    g.position.set(s * (W - 0.02), 0, hinge);
+    return g;
+  });
+  const leafRoot = (s: number) => roots[s < 0 ? 0 : 1];
   const paintMaterial = new T.MeshPhysicalMaterial({
     color: spec.primaryColor,
     vertexColors: true,
@@ -218,6 +242,10 @@ export function buildVehicleMesh(
   const stations = [-L, -L + 0.14, L - 0.14, L, 0];
   for (const a of [-ax, ax])
     for (let i = 0; i <= 8; i++) stations.push(a - arch * Math.cos((i * Math.PI) / 8));
+  // Seams of the doors, and the opening under the glass through which the cabin is seen.
+  const deck = [rearZ + 0.05, frontZ - 0.05];
+  stations.push(...deck);
+  if (!bus) stations.push(back, hinge);
   stations.sort((a, b) => a - b);
   function profile(z: number) {
     const end = Math.max(0, (Math.abs(z) - L + 0.14) / 0.14),
@@ -246,9 +274,14 @@ export function buildVehicleMesh(
     for (let i = 1; i < cuts.length; i++) {
       const a = row(cuts[i - 1]),
         b = row(cuts[i]);
+      const from = a[0][2] + 1e-4,
+        to = b[0][2] - 1e-4,
+        door = !bus && from >= back && to <= hinge;
       for (let k = 0; k < 3; k++) {
         if (a[0][2] === b[0][2]) continue;
-        paint.quad(k === 0 ? 0xcdd3dc : white, a[k], b[k], b[k + 1], a[k + 1], k === 0 ? 1.37 : 1);
+        if (k === 2 && from >= deck[0] && to <= deck[1]) continue;
+        const skin = door && k < 2 ? leafOf(side).paint : paint;
+        skin.quad(k === 0 ? 0xcdd3dc : white, a[k], b[k], b[k + 1], a[k + 1], k === 0 ? 1.37 : 1);
       }
     }
     for (const a of [-ax, ax])
@@ -278,7 +311,17 @@ export function buildVehicleMesh(
     trim.box(black, side * W, sill + 0.032, 0, 0.043, 0.068, span);
     if (truck || suv) trim.box(steel, side * (W + 0.045), sill - 0.026, 0, 0.15, 0.052, span);
   }
-  trim.box(black, 0, sill + 0.09, 0, W * 1.49, 0.182, 2 * L - 0.15);
+  trim.box(black, 0, sill + 0.03, 0, W * 1.49, 0.062, 2 * L - 0.15);
+  /** A strip along the side of the body. The piece on the door goes with the door. */
+  const strip = (color: number, s: number, x: number, y: number, z0: number, z1: number, w: number, h: number) => {
+    const piece = (to: Sculpt, a: number, b: number) => {
+      if (b - a > 0.01) to.box(color, s * x, y, (a + b) / 2, w, h, b - a);
+    };
+    if (bus) return piece(trim, z0, z1);
+    piece(trim, z0, Math.min(z1, back));
+    piece(leafOf(s).trim, Math.max(z0, back), Math.min(z1, hinge));
+    piece(trim, Math.max(z0, hinge), z1);
+  };
   for (const s of [-1, 1]) {
     const z = s * L,
       y = profile(z).level;
@@ -316,8 +359,22 @@ export function buildVehicleMesh(
       z1 = topRear + (topFront - topRear) * u;
     return [s * (baseX + (topX - baseX) * v + offset), base + (top - base) * v, z0 + (z1 - z0) * v];
   };
-  const panes = bus ? 8 : cargo || truck || sports ? 1 : van ? 4 : suv || medical ? 3 : 2;
+  const panes = panesOf(id),
+    margin = 0.034 / (frontZ - rearZ),
+    // Coupes get a quarter window behind the door.
+    split = (back - rearZ) / (frontZ - rearZ),
+    windows: [from: number, to: number][] = sports
+      ? [
+          [margin, split - margin * 0.6],
+          [split + margin * 0.6, 1 - margin],
+        ]
+      : Array.from({ length: panes }, (_, j) => [j / panes + margin, (j + 1) / panes - margin]);
+  const last = windows.length - 1,
+    /** The part of the window line that belongs to the front door. */
+    doorFrom = sports ? split : last / panes,
+    doorTo = tall ? 0.972 : 0.957;
   for (const s of [-1, 1]) {
+    const leaf = bus ? { paint, trim, glass } : leafOf(s);
     const panel = (
       mesh: Sculpt,
       c: number,
@@ -328,41 +385,68 @@ export function buildVehicleMesh(
       x = 0,
       gain = 1
     ) => mesh.quad(c, pane(s, u0, v0, x), pane(s, u1, v0, x), pane(s, u1, v1, x), pane(s, u0, v1, x), gain);
-    panel(trim, rubber, 0, 1, -0.024, 1.035);
-    for (let j = 0; j < panes; j++) {
-      const margin = 0.034 / (frontZ - rearZ),
-        a = j / panes + margin,
-        b = (j + 1) / panes - margin;
+    // Rubber around the panes, the window frame of the door apart from the rest.
+    const frame = (mesh: Sculpt, u0: number, u1: number, list: typeof windows) => {
+      panel(mesh, rubber, u0, u1, -0.024, 0.022);
+      panel(mesh, rubber, u0, u1, 0.96, 1.035);
+      let from = u0;
+      for (const [a, b] of list) {
+        panel(mesh, rubber, from, a, 0.022, 0.96);
+        from = b;
+      }
+      panel(mesh, rubber, from, u1, 0.022, 0.96);
+    };
+    if (bus) frame(trim, 0, 1, windows);
+    else {
+      frame(trim, 0, doorFrom, windows.slice(0, last));
+      frame(leaf.trim, doorFrom, doorTo, [[windows[last][0], Math.min(windows[last][1], doorTo - 0.004)]]);
+      panel(trim, rubber, doorTo, 1, -0.024, 1.035);
+    }
+    windows.forEach(([a, end], j) => {
+      const front = !bus && j === last,
+        b = front ? Math.min(end, doorTo - 0.004) : end,
+        on = front ? leaf : { trim, glass };
       if (medical && j < 2) {
         panel(paint, white, a, b, 0, 1, 0.004);
-        continue;
+        return;
       }
-      panel(glass, 0x152633, a, b, 0.022, 0.96, 0.006, 3.6);
-      panel(glass, 0x395971, a, b, 0.72, 0.79, 0.009, 1.25);
+      panel(on.glass, 0x152633, a, b, 0.022, 0.96, 0.006, 3.6);
+      panel(on.glass, 0x395971, a, b, 0.72, 0.79, 0.009, 1.25);
+      if (sports && !front) return;
       if (!bus && (!suv || j > 0) && (!van || j === 1 || j === 3)) {
-        trim.box(
-          iron,
-          s * (W + 0.009),
-          B - 0.14,
-          T.MathUtils.clamp(rearZ + (frontZ - rearZ) * (a + 0.07), -ax + arch + 0.12, ax - arch - 0.12),
-          0.033,
-          0.04,
-          0.168
-        );
-        if (j > 0 && j < 3) {
-          const z = rearZ + ((frontZ - rearZ) * j) / panes;
-          if (Math.abs(z) < ax - arch)
-            trim.box(iron, s * (W + 0.005), (B + sill) / 2, z, 0.012, B - sill - 0.045, 0.012);
+        const z = T.MathUtils.clamp(rearZ + (frontZ - rearZ) * (a + 0.07), -ax + arch + 0.12, ax - arch - 0.12);
+        on.trim.box(iron, s * (W + 0.009), B - 0.14, front ? Math.max(z, back + 0.14) : z, 0.033, 0.04, 0.168);
+        if ((j > 0 && j < 3) || sports) {
+          const seam = sports ? back : rearZ + ((frontZ - rearZ) * j) / panes;
+          if (Math.abs(seam) < ax - arch)
+            trim.box(iron, s * (W + 0.005), (B + sill) / 2, seam, 0.012, B - sill - 0.045, 0.012);
         }
       }
+    });
+    if (bus) panel(trim, chrome, 0, 1, -0.038, -0.002, 0.01);
+    else {
+      panel(trim, chrome, 0, doorFrom, -0.038, -0.002, 0.01);
+      panel(leaf.trim, chrome, doorFrom, doorTo, -0.038, -0.002, 0.01);
+      panel(trim, chrome, doorTo, 1, -0.038, -0.002, 0.01);
     }
-    panel(trim, chrome, 0, 1, -0.038, -0.002, 0.01);
     panel(paint, white, 0, tall ? 0.024 : 0.077, 0, 1, 0.014);
     panel(paint, white, tall ? 0.975 : 0.962, 1, 0, 1, 0.016);
     const mirrorY = bus ? 2.06 : B + 0.132;
     trim.box(black, s * (W + 0.018), mirrorY - 0.05, frontZ - 0.14, 0.24, 0.05, 0.078);
     trim.box(iron, s * (W + 0.135), mirrorY, frontZ - 0.12, 0.185, bus ? 0.36 : 0.116, 0.128);
     trim.box(chrome, s * (W + 0.135), mirrorY, frontZ - 0.19, 0.155, bus ? 0.314 : 0.086, 0.017);
+    if (!bus) {
+      // Inside of the door with its edge, and the frame it closes against.
+      const x = s * W,
+        inner = s * (W - 0.075),
+        lip = B - 0.045;
+      leaf.trim.quad(0x2a2f38, [inner, sill + 0.02, hinge - 0.02], [inner, sill + 0.02, back + 0.01], [inner, lip, back + 0.01], [inner, lip, hinge - 0.02]);
+      leaf.trim.quad(black, [x, sill + 0.02, back + 0.004], [inner, sill + 0.02, back + 0.01], [inner, lip, back + 0.01], [x, B - 0.07, back + 0.004]);
+      leaf.trim.quad(black, [inner, lip, hinge - 0.02], [inner, lip, back + 0.01], [x * 0.95, B - 0.02, back + 0.01], [x * 0.95, B - 0.02, hinge - 0.02]);
+      leaf.trim.box(0x171a21, s * (W - 0.1), B - 0.27, (back + hinge) / 2, 0.06, 0.05, (hinge - back) * 0.55);
+      trim.quad(black, [x * 0.985, sill, back], [s * (W - 0.2), sill, back], [s * (W - 0.2), B - 0.02, back], [x * 0.985, B - 0.06, back]);
+      trim.quad(black, [x * 0.985, sill, hinge], [s * (W - 0.2), sill, hinge], [s * (W - 0.2), B - 0.02, hinge], [x * 0.985, B - 0.06, hinge]);
+    }
   }
   for (const s of [-1, 1]) {
     const u = s < 0 ? 0 : 1;
@@ -450,15 +534,7 @@ export function buildVehicleMesh(
         }
       }
       if (!sports && !tall && !taxi && !police) {
-        trim.box(
-          suv || truck ? iron : chrome,
-          side * (W + 0.003),
-          sill + 0.143,
-          0,
-          0.022,
-          0.045,
-          2 * (ax - arch) - 0.02
-        );
+        strip(suv || truck ? iron : chrome, side, W + 0.003, sill + 0.143, arch - ax + 0.01, ax - arch - 0.01, 0.022, 0.045);
       }
     }
   }
@@ -536,10 +612,12 @@ export function buildVehicleMesh(
   if (taxi || police || medical) {
     for (const s of [-1, 1]) {
       if (taxi) {
-        for (let j = 0; j < 12; j++)
-          trim.box(black, s * (W + 0.012), B - 0.231 + (j % 2) * 0.092, (j - 5.5) * 0.141, 0.02, 0.091, 0.14);
+        for (let j = 0; j < 12; j++) {
+          const z = (j - 5.5) * 0.141;
+          strip(black, s, W + 0.012, B - 0.231 + (j % 2) * 0.092, z - 0.07, z + 0.07, 0.02, 0.091);
+        }
       } else {
-        trim.box(spec.accentColor, s * (W + 0.011), B - 0.124, 0, 0.019, 0.102, 2 * ax - 0.29);
+        strip(spec.accentColor, s, W + 0.011, B - 0.124, 0.145 - ax, ax - 0.145, 0.019, 0.102);
         if (police)
           lettering(
             bodyGroup,
@@ -551,7 +629,8 @@ export function buildVehicleMesh(
             0,
             (s * Math.PI) / 2,
             '#f1f6f9',
-            '#183f76'
+            '#183f76',
+            [back, leafRoot(s)]
           );
         else {
           const x = s * (baseX - 0.027);
@@ -580,6 +659,7 @@ export function buildVehicleMesh(
         );
     }
   }
+  const busDoor = [new Sculpt(), new Sculpt()];
   let sirenBar: VehicleVisualRig['sirenBar'];
   if (police || medical) {
     const barZ = medical ? topFront - 0.26 : mid;
@@ -653,14 +733,15 @@ export function buildVehicleMesh(
           '#f8ecbf'
         );
       }
-      for (const z of [L - 0.92, 1.015]) {
+      for (const z of [L - 0.92, 1.015])
         for (const k of [-1, 1]) {
-          const x = -W - 0.044;
-          trim.box(black, x, 1.455, z + k * 0.292, 0.072, 2.343, 0.58);
-          trim.box(0x264351, x - 0.041, 1.565, z + k * 0.292, 0.024, 1.961, 0.482);
-          trim.box(0xfcbb44, x - 0.061, 0.37, z + k * 0.292, 0.024, 0.056, 0.512);
+          const x = -W - 0.044,
+            // The two halves of the front door slide apart.
+            to = z > 2 ? busDoor[k < 0 ? 0 : 1] : trim;
+          to.box(black, x, 1.455, z + k * 0.292, 0.072, 2.343, 0.58);
+          to.box(0x264351, x - 0.041, 1.565, z + k * 0.292, 0.024, 1.961, 0.482);
+          to.box(0xfcbb44, x - 0.061, 0.37, z + k * 0.292, 0.024, 0.056, 0.512);
         }
-      }
       trim.box(black, 0, top - 0.211, L - 0.085, 2.236, 0.419, 0.133);
       lettering(bodyGroup, title, 2.141, 0.348, 0, top - 0.211, L + 0.001, 0, '#101c24', '#ffc643');
       lettering(bodyGroup, '08', 0.634, 0.34, 0, top - 0.29, -L - 0.012, Math.PI, '#101c24', '#ffc643');
@@ -674,17 +755,41 @@ export function buildVehicleMesh(
   // Trim and wheels share a material, so the engine can draw them together.
   const fittings = solid(0.24);
   trim.mount(bodyGroup, fittings, 'Trim and fittings', castShadows);
-  glass.mount(
-    bodyGroup,
-    new T.MeshStandardMaterial({
-      vertexColors: true,
-      side: T.DoubleSide,
-      roughness: 0.07,
-      metalness: 0.15,
-      envMapIntensity: 1.15,
-    }),
-    'Glazing'
-  );
+  const glazing = glassMaterial();
+  glass.mount(bodyGroup, glazing, 'Glazing');
+  const doors: Door[] = [];
+  if (bus) {
+    const halves = busDoor.map((b, i) => {
+      const g = new T.Group();
+      g.name = 'Door half ' + (i + 1);
+      bodyGroup.add(g);
+      b.mount(g, fittings, 'Door half', castShadows);
+      return g;
+    });
+    doors.push({
+      side: -1,
+      leaf: halves[0],
+      grip: new T.Vector3(-W - 0.09, 1.25, L - 0.95),
+      open: (k) => halves.forEach((g, i) => g.position.set(-0.07 * Math.min(1, k * 4), 0, (i ? 1 : -1) * 0.53 * k)),
+    });
+  } else
+    for (const s of [-1, 1] as const) {
+      const root = leafRoot(s),
+        { paint, trim, glass } = leafOf(s);
+      bodyGroup.add(root);
+      for (const m of [
+        paint.mount(root, paintMaterial, 'Door skin', castShadows),
+        trim.mount(root, fittings, 'Door fittings', castShadows),
+        glass.mount(root, glazing, 'Door window'),
+      ])
+        m.position.copy(root.position).negate();
+      doors.push({
+        side: s,
+        leaf: root,
+        grip: new T.Vector3(s * (W + 0.03), B - 0.14, Math.max(back + 0.16, back)).sub(root.position),
+        open: (k) => (root.rotation.y = -s * k * 1.12),
+      });
+    }
   light.mount(bodyGroup, headlightMaterial, 'LED units');
   tails.mount(bodyGroup, tailLightMaterial, 'Brake lights');
   const wheels: T.Group[] = [],
@@ -719,7 +824,101 @@ export function buildVehicleMesh(
     frontRightPivot: pivots[1],
     wheels,
     sirenBar,
+    glass: glazing,
+    doors,
   };
+}
+
+/** Dark panes that hide the cabin. When somebody is inside they are made clear, see TarazWorldEngine. */
+const glassMaterial = () =>
+  new T.MeshStandardMaterial({
+    vertexColors: true,
+    side: T.DoubleSide,
+    roughness: 0.07,
+    metalness: 0.15,
+    envMapIntensity: 1.15,
+  });
+/** Look into the car, or not. */
+export function clearGlass(m: T.MeshStandardMaterial, clear: boolean) {
+  if (m.transparent === clear) return;
+  m.transparent = clear;
+  m.opacity = clear ? 0.4 : 1;
+  m.depthWrite = !clear;
+  m.needsUpdate = true;
+}
+
+/** Seats, dashboard, lining and steering wheel for the cars that can be seen into. */
+export function buildCabin(spec: VehicleHandlingSpec): NonNullable<VehicleVisualRig['cabin']> {
+  const { id } = spec,
+    { seat, door }: Cab = cabOf(id),
+    W = spec.width / 2,
+    L = spec.length / 2,
+    [rear, , , front, B] = profiles[id],
+    bus = id === 'city_bus',
+    rearZ = L * rear + 0.06,
+    frontZ = L * front - 0.05,
+    b = new Sculpt(),
+    cloth = 0x3b3f49,
+    seam = 0x2a2d35,
+    dark = 0x181b21;
+  const lean = (seat.recline * Math.PI) / 180;
+  const chair = (x: number, y: number, z: number, w: number, tilt: number) => {
+    b.box(cloth, x, y - 0.17, z + 0.13, w, 0.13, 0.5, -0.12);
+    b.box(seam, x, y - 0.16, z + 0.13, w * 0.52, 0.14, 0.5, -0.12);
+    const up = (k: number, off: number): [number, number] => [y - 0.12 + Math.cos(tilt) * k + Math.sin(tilt) * off, z - 0.13 - Math.sin(tilt) * k + Math.cos(tilt) * -off];
+    const [y0, z0] = up(0.33, 0.02),
+      [y1, z1] = up(0.72, 0.03);
+    b.box(cloth, x, y0, z0, w, 0.62, 0.11, -tilt);
+    b.box(seam, x, y0, z0 + 0.012, w * 0.5, 0.6, 0.11, -tilt);
+    b.box(seam, x, y1, z1, w * 0.52, 0.15, 0.085, -tilt);
+  };
+  // Floor, lining and inner walls.
+  b.box(dark, 0, seat.floor - 0.02, (rearZ + frontZ) / 2, W * 1.8, 0.03, frontZ - rearZ);
+  b.quad(0x33363d, [-W * 0.7, door.top - 0.02, L * profiles[id][1]], [W * 0.7, door.top - 0.02, L * profiles[id][1]], [W * 0.7, door.top - 0.02, L * profiles[id][2]], [-W * 0.7, door.top - 0.02, L * profiles[id][2]]);
+  for (const s of [-1, 1]) {
+    const x = s * (W - 0.07);
+    b.quad(seam, [x, seat.floor, rearZ], [x, seat.floor, bus ? frontZ : door.back], [x, B - 0.02, bus ? frontZ : door.back], [x, B - 0.02, rearZ]);
+  }
+  // Dashboard with a hood over the instruments.
+  const face = seat.wheel.z + (bus ? 0.16 : 0.13);
+  b.box(dark, 0, (B - 0.03 + seat.floor + 0.32) / 2, (face + frontZ) / 2 + 0.05, W * 1.8, B - 0.35 - seat.floor, frontZ - face + 0.1);
+  b.box(0x23272f, seat.x, B - 0.01, face + 0.05, 0.42, 0.09, 0.2, 0.2);
+  b.box(0x0f7f97, seat.x, B - 0.01, face - 0.052, 0.3, 0.05, 0.012, 0.2);
+  b.box(seam, 0, seat.floor + 0.14, seat.z + 0.16, 0.2, 0.2, 0.86);
+  chair(seat.x, seat.y, seat.z, 0.48, lean);
+  if (bus) {
+    for (let k = 0; k < 5; k++) for (const s of [-1, 1]) chair(s * 0.78, 1.36, 1.9 - k * 1.25, 0.72, 0.12);
+    b.box(seam, seat.x, 1.7, seat.z - 0.45, 0.95, 1.3, 0.04);
+  } else {
+    chair(-seat.x, seat.y, seat.z, 0.48, lean);
+    const bench = door.back - 0.62;
+    if (rearZ < bench - 0.3) chair(0, seat.y + 0.01, bench, W * 1.45, 0.34);
+  }
+  const root = new T.Group(),
+    material = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, side: T.DoubleSide });
+  root.name = 'Cabin';
+  b.mount(root, material, 'Seats and dashboard').receiveShadow = true;
+  // The rim turns inside a column that leans towards the driver.
+  const column = new T.Group(),
+    wheel = new T.Group(),
+    r = new Sculpt(),
+    { x, y, z, r: radius, tilt } = seat.wheel;
+  column.position.set(x, y, z);
+  column.rotation.x = (tilt * Math.PI) / 180;
+  const n = 18;
+  for (let i = 0; i < n; i++) {
+    const a = ((i + 0.5) * TAU) / n;
+    r.box(0x14161b, Math.cos(a) * radius, Math.sin(a) * radius, 0, 0.026, (TAU * radius) / n + 0.008, 0.028, 0, 0, a);
+  }
+  for (const a of [0, Math.PI, -Math.PI / 2]) r.box(0x30353f, Math.cos(a) * radius * 0.5, Math.sin(a) * radius * 0.5, 0.004, radius, 0.034, 0.014, 0, 0, a);
+  r.box(0x20242c, 0, 0, -0.004, 0.11, 0.09, 0.035);
+  const shaft = new Sculpt();
+  shaft.box(dark, 0, 0, 0.13, 0.05, 0.05, 0.24);
+  shaft.mount(column, material, 'Column');
+  r.mount(wheel, material, 'Steering wheel');
+  column.add(wheel);
+  root.add(column);
+  return { root, wheel };
 }
 
 /** Motorbike and BMX. The rider is Nurislam's own model, posed by the engine. */
@@ -842,5 +1041,6 @@ function buildTwoWheeler(spec: VehicleHandlingSpec, castShadows: boolean): Vehic
     frontLeftPivot: pivots[0],
     frontRightPivot: pivots[0],
     wheels,
+    doors: [],
   };
 }

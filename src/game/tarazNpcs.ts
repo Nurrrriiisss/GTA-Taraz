@@ -1,3 +1,4 @@
+import { fright } from './combat';
 import { collisionIndex } from './spatial';
 import {
   getTalasRiverCenterX,
@@ -445,8 +446,10 @@ export function stepNpcs(
       continue;
     }
 
+    // One foot on the street already. Everything else waits.
+    if (npc.emerging && (npc.emerging.left -= dt) <= 0) npc.emerging = undefined;
     // Do not apply patrol steering or traffic gravity a second time.
-    if (npc.impact || npc.reaction) continue;
+    if (npc.impact || npc.reaction || npc.emerging) continue;
 
     // Knocked-down / flying pedestrian trajectory & ground knockdown recovery
     if (npc.knockdownTimer > 0 || npc.y > 0.01) {
@@ -595,15 +598,40 @@ export function stepNpcs(
 
     const target = npc.waypoints[npc.waypointIdx];
     if (!target) continue;
+    // Nobody goes on chatting while their friend is beaten up.
+    const chat = npc.stay?.chat;
+    if (
+      chat &&
+      npcs.some((o) => o !== npc && o.stay?.chat?.group === chat.group && (o.isDead || o.impact || o.reaction))
+    ) {
+      npc.reaction = fright(npc, 5, npc.id.length % 3 ? 0 : 1.6);
+      continue;
+    }
+    if (npc.stay && Math.hypot(target.x - npc.x, target.z - npc.z) < 0.25) {
+      // Stays here, facing the others or the street.
+      const diff = normalizeAngle(npc.stay.yaw - npc.yaw);
+      npc.yaw = normalizeAngle(npc.yaw + clamp(diff, -3 * dt, 3 * dt));
+      npc.pauseTimer = 0;
+      continue;
+    }
 
     const dx = target.x - npc.x;
     const dz = target.z - npc.z;
     const dist = Math.hypot(dx, dz);
 
-    if (dist < 0.7) {
+    if (dist < 0.7 && !npc.stay) {
       npc.waypointIdx = (npc.waypointIdx + 1) % npc.waypoints.length;
       npc.pauseTimer = 0.65;
       continue;
+    }
+    // Now and then a passer-by stops for a moment: a look at the phone, a stretch, a glance around.
+    if (npc.routeId !== undefined && !npc.stay) {
+      npc.stroll = (npc.stroll ?? 6 + (npc.routeId % 23)) - dt;
+      if (npc.stroll <= 0) {
+        npc.stroll = 14 + (npc.routeId % 19);
+        npc.pauseTimer = 3 + (npc.routeId % 7) * 0.6;
+        continue;
+      }
     }
 
     const desiredYaw = Math.atan2(dx, dz);

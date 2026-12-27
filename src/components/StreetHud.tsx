@@ -207,7 +207,7 @@ export function FightKeys({
         <kbd>L</kbd> Focus
       </span>
       <span className={hud.combat.guard ? 'lit' : ''}>
-        <kbd>B</kbd> Guard
+        <kbd>{hud.combat.guard ? 'Space' : 'B'}</kbd> {hud.combat.guard ? 'Dodge' : 'Guard'}
       </span>
     </div>
   );

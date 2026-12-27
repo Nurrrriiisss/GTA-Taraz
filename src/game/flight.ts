@@ -1,7 +1,9 @@
 // Height on foot: rooftops, falling, the parachute and the jetpack.
 import { INTERIORS, localPoint } from './interiors';
+import { footingOf } from './footing';
 import { collisionIndex } from './spatial';
 import { stationPoint, TARAZ_STATION_YAW } from './tarazMapData';
+import { rampAt } from './terrain';
 import type { WorldSimState } from './vehiclePhysics';
 import type { AABB, InputState } from './types';
 
@@ -28,8 +30,10 @@ const hallAt = (p: { x: number; z: number }) =>
 /** The tallest thing under the player's feet that they are standing on or above. */
 export function groundUnder(sim: WorldSimState) {
   const p = sim.player;
-  let ground = 0;
-  if (p.y < 0.3 && p.vy <= 0) return 0;
+  // Stunt ramps can be walked up from the low end.
+  const ramp = rampAt(p.x, p.z);
+  let ground = ramp <= p.y + STEP_UP ? ramp : 0;
+  if (p.y < 0.3 && p.vy <= 0) return ground;
   for (const b of collisionIndex(sim.aabbs).at(p.x, p.z)) {
     if (b.height <= ground || !standsOn(b, p.y)) continue;
     const hx = (b.maxX - b.minX) / 2,
@@ -45,6 +49,8 @@ export function groundUnder(sim: WorldSimState) {
   if (hall && p.y >= hall.roof - 0.7) ground = Math.max(ground, hall.roof);
   return ground;
 }
+/** What a person can step up or down without falling. */
+export const STEP_UP = 0.4;
 /** Walls stop mattering once the feet are at roof level. */
 export const standsOn = (b: AABB, y: number) => y > 0.3 && y >= b.height - 0.45;
 
@@ -63,7 +69,7 @@ export function stepHeight(sim: WorldSimState, input: InputState, dt: number, hu
     if (p.isGrounded && p.vy < 0) p.vy = 0;
     return;
   }
-  if (p.isGrounded && p.y <= ground + 0.02 && p.vy <= 0) {
+  if (p.isGrounded && p.y <= ground + STEP_UP && p.vy <= 0) {
     p.y = ground;
     p.vy = 0;
     return;
@@ -82,7 +88,10 @@ export function stepHeight(sim: WorldSimState, input: InputState, dt: number, hu
   }
   p.y += p.vy * dt;
   if (p.y > ground) return;
-  const impact = -p.vy;
+  const impact = -p.vy,
+    feet = footingOf(p);
+  feet.impact = impact;
+  feet.landed = 0;
   p.y = ground;
   p.vy = 0;
   p.isGrounded = true;

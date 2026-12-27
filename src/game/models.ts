@@ -4,12 +4,13 @@ import { type BenchSpec, type BuildingBlockSpec, type UrbanPropSpec } from './ta
 import { paintTexture, createVenueSignTexture, type ProceduralTextureSet } from './textures';
 import type { CityPickupKind, StuntRampDef } from './types';
 
-export { buildVehicleMesh, type VehicleVisualRig } from './fleet';
+export { buildCabin, buildVehicleMesh, clearGlass, type VehicleVisualRig } from './fleet';
 
 export {
   NPC_APPEARANCES,
   buildPlayerCharacterMesh,
   buildNpcCharacterMesh,
+  shapeBody,
   type FaceMood,
   type CharacterVisualRig,
 } from './people';

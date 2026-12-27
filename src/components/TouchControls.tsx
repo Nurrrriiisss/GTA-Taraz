@@ -77,7 +77,8 @@ export function TouchControls({
   const finger = useRef(-1);
   useEffect(
     () => () => {
-      for (const code of [...MOVES, 'Space', 'ShiftLeft', 'KeyF', 'KeyQ', 'ControlLeft']) hold(code, false);
+      for (const code of [...MOVES, 'AltLeft', 'Space', 'ShiftLeft', 'KeyF', 'KeyQ', 'ControlLeft'])
+        hold(code, false);
     },
     [hold]
   );
@@ -86,10 +87,13 @@ export function TouchControls({
       reach = box.width / 2;
     let x = (e.clientX - box.left - reach) / reach,
       y = (e.clientY - box.top - reach) / reach;
-    const size = Math.max(1, Math.hypot(x, y));
+    const push = Math.hypot(x, y),
+      size = Math.max(1, push);
     x /= size;
     y /= size;
     setKnob([x, y]);
+    // A light push walks, a full one jogs.
+    hold('AltLeft', !hud.inVehicle && push < 0.66);
     hold('KeyW', y < -0.3);
     hold('KeyS', y > 0.45);
     hold('KeyA', x < -0.32);
@@ -99,7 +103,7 @@ export function TouchControls({
     if (e.pointerId !== finger.current) return;
     finger.current = -1;
     setKnob(null);
-    MOVES.forEach((code) => hold(code, false));
+    [...MOVES, 'AltLeft'].forEach((code) => hold(code, false));
   };
   const car = hud.inVehicle;
   return (

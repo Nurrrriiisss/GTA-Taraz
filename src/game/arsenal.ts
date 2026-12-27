@@ -1,5 +1,5 @@
 // Weapons, hitscan, rockets, burning cars and explosions.
-import { clearReach, moveNpc } from './combat';
+import { clearReach, fright, moveNpc } from './combat';
 import { vehicleSpec } from './response';
 import { collisionIndex } from './spatial';
 import { inWater } from './talas';
@@ -343,20 +343,15 @@ export function panic(sim: WorldSimState, x: number, z: number, radius: number) 
     if (Math.hypot(n.x - x, n.z - z) > radius) continue;
     if (n.reaction?.panic) {
       n.reaction.anger = 7;
+      // The next bang keeps those down who are down already.
+      if (n.reaction.cower) n.reaction.rest = Math.max(n.reaction.rest, 1.4);
       continue;
     }
-    n.reaction = {
-      anger: 6 + (n.id.length % 3),
-      rest: 0,
-      wind: 0,
-      swing: 0,
-      moving: true,
-      follow: false,
-      side: n.id.length % 2 ? 1 : -1,
-      pair: false,
-      fleeing: true,
-      panic: true,
-    };
+    // Most people run. Every fifth ducks where they stand and holds their head first.
+    let h = 11;
+    for (const ch of n.id) h = (h * 33 + ch.charCodeAt(0)) % 9973;
+    const cower = h % 5 === 0 && Math.hypot(n.x - x, n.z - z) > 3;
+    n.reaction = fright(n, 6 + (n.id.length % 3), cower ? 2.2 + (h % 7) * 0.3 : 0);
   }
 }
 /** Bullet or blast damage to a person. Returns the wanted heat it is worth. */
@@ -376,7 +371,7 @@ export function wound(
   n.greetPauseTimer = n.pauseTimer = 0;
   if (n.y <= 0.05) {
     n.y = n.vy = n.vx = n.vz = n.rotX = n.rotZ = 0;
-    n.impact = { age: 0, hold: 0, down, push: down ? 0.7 : 0.08 };
+    n.impact = { age: 0, hold: 0, down, push: down ? 0.7 : 0.08, kind: 'shot', from: n.yaw };
     n.knockdownTimer = down && !killed ? 1.95 : 0;
   }
   if (n.officer) {
@@ -481,6 +476,14 @@ function shoot(sim: WorldSimState, yaw: number, pitch: number, height: number) {
     y: p.y + height,
     z: p.z + Math.cos(yaw) * (car ? 0 : 0.35) + Math.sin(yaw) * side,
   };
+  // From a car the bullet is seen leaving by the window the hand is in.
+  const vehicle = car ? sim.vehicles.find((v) => v.id === car) : undefined,
+    aim = vehicle ? wrap(yaw - vehicle.yaw) : 0,
+    muzzle = vehicle && aim > -0.7 && !vehicleSpec(vehicle).twoWheels ? vehicleSpec(vehicle).width / 2 + 0.2 : 0,
+    seen = {
+      x: from.x + (vehicle ? Math.cos(vehicle.yaw) * muzzle + Math.sin(yaw) * 0.5 : 0),
+      z: from.z + (vehicle ? -Math.sin(vehicle.yaw) * muzzle + Math.cos(yaw) * 0.5 : 0),
+    };
   a.cooldown = w.every;
   a.flash = 0.055;
   a.recoil = 1;
@@ -508,7 +511,7 @@ function shoot(sim: WorldSimState, yaw: number, pitch: number, height: number) {
       const sy = yaw + (sim.street.random() - 0.5) * 2 * spread,
         sp = pitch + (sim.street.random() - 0.5) * 2 * spread * 0.7;
       const hit = trace(sim, from, sy, sp, w.range, car);
-      if (i < 5) a.tracers.push({ x: from.x, y: from.y, z: from.z, tx: hit.x, ty: hit.y, tz: hit.z, age: 0 });
+      if (i < 5) a.tracers.push({ ...seen, y: from.y, tx: hit.x, ty: hit.y, tz: hit.z, age: 0 });
       const fade = 1 - 0.45 * (hit.d / w.range);
       if (hit.npc) {
         heat = Math.max(

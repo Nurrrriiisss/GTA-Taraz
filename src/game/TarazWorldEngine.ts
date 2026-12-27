@@ -1,9 +1,9 @@
+import { fromCar } from './bodywork';
 import { vehicleSpec } from './response';
 import { currentRoom } from './interiors';
-import { MELEE, cycleStyle, counterPose, flinch, type Swing } from './combat';
+import { cycleStyle } from './combat';
 import { animateExpress } from './train';
-import { gait } from './gait';
-import { INTRO_LENGTH, ARRIVAL_START, TRAIN_STOP, STEP_OUT, FOLLOW_SHOT } from './introTiming';
+import { INTRO_LENGTH, ARRIVAL_START, TRAIN_STOP, FOLLOW_SHOT } from './introTiming';
 
 import { Radio } from './radio';
 import { songUrl } from './soundtrack';
@@ -35,12 +35,21 @@ import {
   type Level,
 } from './render/quality';
 import { Stage } from './render/stage';
+import { Arrival } from './motion/arrival';
+import { ChaseCamera } from './motion/camera';
+import { Cast, face } from './motion/cast';
+import { doorAt } from './motion/driving';
+import { PlayerMotion, WHEEL_TURNS } from './motion/player';
+import { dressBones } from './motion/skin';
 import { Crowd } from './crowd';
 import { TarazAudioEngine } from './audio';
 import {
   buildNpcCharacterMesh,
   buildPlayerCharacterMesh,
+  buildCabin,
   buildVehicleMesh,
+  clearGlass,
+  shapeBody,
   type CharacterVisualRig,
   type VehicleVisualRig,
 } from './models';
@@ -129,9 +138,6 @@ function distPointToSegment2D(
 
 // Module-scope scratch math helpers (zero GC inside render loop)
 const _vecA = new THREE.Vector3();
-const _vecB = new THREE.Vector3();
-const _vecC = new THREE.Vector3();
-const _euler = new THREE.Euler();
 const _raycaster = new THREE.Raycaster();
 const _tmpColor = new THREE.Color();
 
@@ -156,11 +162,10 @@ export class TarazWorldEngine {
 
   private sim: WorldSimState;
   private vehicleRigs: Record<string, VehicleVisualRig> = {};
-  // At most six street walkers need articulated faces and fingers at once.
-  // Retired rigs stay hidden in the scene for reuse and normal scene disposal.
-  private nearWalkers = new Set<number>();
-  private spareWalkers: CharacterVisualRig[] = [];
-  private npcRigs: Record<string, CharacterVisualRig> = {};
+  /** Bodies of everybody in the streets, and the body of Nurislam. */
+  private cast: Cast;
+  private nurislam = new PlayerMotion();
+  private arrival: Arrival;
   private playerRig: CharacterVisualRig;
   private fx!: StreetFx;
   private worn = '0,0,0';
@@ -180,8 +185,7 @@ export class TarazWorldEngine {
       })
     );
     this.playerRig.root.visible = old.root.visible;
-    this.playerRig.root.position.copy(old.root.position);
-    this.playerRig.root.rotation.copy(old.root.rotation);
+    this.nurislam.actor.apply(this.playerRig);
     this.fx.attach(this.playerRig);
     this.scene.remove(old.root);
     this.scene.add(this.playerRig.root);
@@ -193,6 +197,8 @@ export class TarazWorldEngine {
   private trainGroup!: THREE.Group;
   private crowd!: Crowd;
   private windTimeUniform = { value: 0 };
+  /** Seconds covered by the current frame. */
+  private frameTime = 1 / 60;
 
   private missionStartBeacons: Record<string, THREE.Group> = {};
   private collectibleMeshes: Record<string, THREE.Group> = {};
@@ -222,7 +228,7 @@ export class TarazWorldEngine {
         this.sideJobBeacon.visible =
           false;
     } else this.safehouseMarker.visible = true;
-    this.wake.update(this.playerRig, this.sim.player, this.sim.elapsedTime);
+    this.wake.update(this.sim.player, this.sim.elapsedTime);
     animateExpress(this.trainGroup, this.sim);
     this.headlights.update(this.sim, this.camera.position, this.stage.night.value);
     this.crowd?.update(
@@ -231,7 +237,8 @@ export class TarazWorldEngine {
       this.sim.player,
       this.sim.vehicles,
       this.sim.npcs,
-      this.nearWalkers
+      this.cast?.near,
+      this.cast?.beatOf
     );
     const tier = TIERS[this.level],
       { player, phase } = this.sim,
@@ -388,16 +395,13 @@ export class TarazWorldEngine {
   }
 
   // Smoothed chase camera & LMB free-look orbit state
-  private camPos = new THREE.Vector3(-124, 9, 4);
-  private camTarget = new THREE.Vector3(-90, 2, 4);
-  private ridingBus = false;
-  private camOrbitYaw = 0;
-  private camOrbitPitch = 0;
+  private chase = new ChaseCamera();
+  private camPos = this.chase.pos;
+  private camTarget = this.chase.target;
   private wideView = false;
   private isOrbitDragging = false;
   private pointerDownOnCanvas = false;
   private orbitPointer = -1;
-  private orbitIdleTimer = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private pointerDownX = 0;
@@ -493,17 +497,21 @@ export class TarazWorldEngine {
     this.fx.attach(this.playerRig);
 
     if (initialPhase === 'playing' && !this.sim.player.inVehicleId) {
-      const { x, z, yaw } = this.sim.player;
       this.playerRig.root.visible = true;
-      this.playerRig.root.position.set(x, 0, z);
-      this.playerRig.root.rotation.y = yaw;
     }
     this.scene.add(this.headlights.root);
     if (this.headlights.spot) this.scene.add(this.headlights.spot, this.headlights.spot.target);
     this.crowd = new Crowd(this.sim.aabbs);
     this.scene.add(this.crowd);
+    this.cast = new Cast(
+      this.scene,
+      this.textures,
+      (n) => this.prepare(buildNpcCharacterMesh(n.appearance, this.textures, true, n.officer?.division)),
+      (id) => this.crowd.beatOf(id)
+    );
+    this.arrival = new Arrival(this.nurislam.actor);
     this.syncVehicleRigs();
-    this.syncNpcRigs();
+    this.syncPeople(1 / 60);
 
     // 7. Mission Beacons & Waypoint Rings
     for (const m of TARAZ_MISSIONS) {
@@ -588,6 +596,17 @@ export class TarazWorldEngine {
 
     this.updateDayNightLighting(this.sim.phase === 'title' ? 16.6 : this.sim.timeOfDayHours);
     this.onHudUpdate(buildHudSnapshot(this.sim));
+    // One car with a clear view into the cabin, so that its shaders are ready before he opens a door.
+    const spec = VEHICLE_SPECS.silk_sedan,
+      model = buildVehicleMesh(spec, this.textures, true);
+    fuse(model.root);
+    sleepWhenHidden(model.root);
+    model.cabin = buildCabin(spec);
+    model.bodyGroup.add(model.cabin.root);
+    clearGlass(model.glass!, true);
+    model.root.visible = false;
+    this.scene.add(model.root);
+    this.spareCars.push(model);
     // Compilers work in the background while the loading screen stays up.
     this.ready = this.stage.warm(this.camera).then(() => {
       if (this.disposed) return;
@@ -604,7 +623,7 @@ export class TarazWorldEngine {
 
   /** Merge the joints of a new figure into few draw calls and give it its place in the light. */
   private prepare(rig: CharacterVisualRig): CharacterVisualRig {
-    fuse(rig.root, rig.skin);
+    dressBones(rig);
     sleepWhenHidden(rig.root);
     return rig;
   }
@@ -612,7 +631,45 @@ export class TarazWorldEngine {
   // so the normal scene teardown also releases their GPU resources.
   private spareCars: VehicleVisualRig[] = [];
   private headlights!: ReturnType<typeof headlightPool>;
-  private syncVehicleRigs(): void {
+  /** Doors swing for Nurislam and for officers who step out. His own car can be seen into. */
+  private syncDoors(rig: VehicleVisualRig, v: VehicleState, dt: number): void {
+    const p = this.sim.player,
+      b = p.boarding?.car === v.id && p.boarding.stage !== 'go' ? p.boarding : undefined,
+      mine = p.inVehicleId === v.id,
+      state = (rig.doorState ??= [0, 0]);
+    let open = false;
+    for (const d of rig.doors) {
+      const i = d.side < 0 ? 0 : 1;
+      let goal = 0,
+        now = state[i];
+      if (b && b.side === d.side) now = doorAt(v, b);
+      else {
+        for (const n of this.sim.npcs)
+          if (
+            ((n.officer?.home === v.id && n.officer.emerging > 0) || n.emerging?.car === v.id) &&
+            Math.sign(fromCar(v, n).x) === d.side
+          )
+            goal = 1;
+        // Thrown open by somebody who jumps out, it falls shut again.
+        if (p.tumble?.car === v.id && p.tumble.age < 0.35 && d.side > 0) goal = 0.8;
+        now += THREE.MathUtils.clamp(goal - now, -dt * 2.9, dt * 8);
+      }
+      if (mine && d.side === (v.specId === 'city_bus' ? -1 : 1)) this.nurislam.doorOpen = now;
+      state[i] = now;
+      open ||= now > 0.004;
+      d.open(now);
+    }
+    const inside = mine || !!b;
+    if (rig.glass) clearGlass(rig.glass, inside && v.hp > 0);
+    if ((inside || open) && !rig.cabin && rig.glass) {
+      rig.cabin = buildCabin(vehicleSpec(v));
+      rig.bodyGroup.add(rig.cabin.root);
+    }
+    if (!rig.cabin) return;
+    rig.cabin.root.visible = inside || open;
+    if (inside) rig.cabin.wheel.rotation.z = v.steerAngle * WHEEL_TURNS;
+  }
+  private syncVehicleRigs(dt = this.frameTime): void {
     const night = this.stage.night.value;
     const aliveIds = new Set(this.sim.vehicles.map((v) => v.id));
 
@@ -655,6 +712,7 @@ export class TarazWorldEngine {
       for (const w of rig.wheels) {
         w.rotation.x = v.wheelSpin;
       }
+      this.syncDoors(rig, v, dt);
 
       // Brake tail lights, Tulpar Garage custom paint & impact hit flash
       rig.tailLightMaterial.emissiveIntensity = v.braking ? 7 : 0.7 + 2.2 * night;
@@ -692,358 +750,21 @@ export class TarazWorldEngine {
     }
   }
 
-  private applyCharacterMoodAndHead(
-    rig: CharacterVisualRig,
-    isExcited: boolean,
-    isWalking: boolean,
-    elapsed: number
-  ): void {
-    const baseTex =
-      rig.baseMood === 'cheerful'
-        ? this.textures.faceCheerfulMap
-        : rig.baseMood === 'calm'
-          ? this.textures.faceCalmMap
-          : this.textures.faceHappyMap;
-    const targetTex = isExcited ? this.textures.faceExcitedMap : baseTex;
-    // Eyes and brows are painted without lighting. At noon they are bright, at night they are not.
-    rig.faceMat.color.setScalar(this.stage.brightness);
-    if (rig.faceMat.map !== targetTex) {
-      rig.faceMat.map = targetTex;
-      rig.faceMat.needsUpdate = true;
-    }
-
-    rig.emotionSprite.visible = this.sim.phase === 'playing' && isExcited;
-    if (isExcited) {
-      rig.emotionSprite.position.set(0, 2.94 + Math.sin(elapsed * 7) * 0.06, 0);
-      rig.headGroup.rotation.x = Math.sin(elapsed * 8) * 0.1;
-      rig.headGroup.rotation.z = Math.sin(elapsed * 5) * 0.08;
-    } else if (isWalking) {
-      rig.headGroup.rotation.x = 0.04;
-      rig.headGroup.rotation.z = Math.sin(elapsed * 4) * 0.03;
-    } else {
-      rig.headGroup.rotation.x = 0;
-      rig.headGroup.rotation.z = 0;
-    }
+  private syncPeople(dt: number): void {
+    this.cast.listen(this.sim, dt);
+    this.cast.update(this.sim, this.camera.position, dt, this.stage.brightness, TIERS[this.level].people);
   }
-
-  // The original torso group is rooted at the feet. Keep the hips attached during a combat lean.
-  private pivotAtWaist(rig: CharacterVisualRig) {
-    const body = rig.upperBody;
-    _vecC.set(0, 0.85, 0).applyQuaternion(body.quaternion);
-    body.position.set(-_vecC.x, body.position.y + 0.85 - _vecC.y, -_vecC.z);
-  }
-
-
-  // Overlay strikes on the current gait. Blend back into walking as the hand retracts.
-  private poseStrike(rig: CharacterVisualRig, swing: Swing) {
-    const { kind, elapsed } = swing;
-    const { contact, duration } = MELEE[kind];
-    const prep = Math.min(1, elapsed / contact);
-    const recovery = THREE.MathUtils.smoothstep(elapsed, contact, duration);
-    const weight = THREE.MathUtils.smoothstep(prep, 0, 0.47) * (1 - recovery);
-    const load = Math.sin(prep * Math.PI) * (1 - recovery);
-    const reach = THREE.MathUtils.smoothstep(prep, 0.26, 1) * (1 - recovery);
-    const blend = THREE.MathUtils.lerp;
-    if (kind === 'kick' || kind === 'round' || kind === 'low' || kind === 'knee') {
-      const sweep = kind === 'round' || kind === 'low';
-      const knee = kind === 'knee';
-      // Raise the thigh, then open the knee at contact. The support leg keeps its gait.
-      rig.upperBody.rotation.x -= (knee ? 0.07 : 0.27) * reach;
-      rig.upperBody.rotation.y -= (sweep ? 0.83 : 0.22) * reach;
-      rig.upperBody.rotation.z += sweep ? 0.24 * reach : 0;
-      rig.rightLeg.rotation.z = sweep ? 0.94 * load - 0.4 * reach : 0;
-      rig.rightLeg.rotation.x = blend(
-        rig.rightLeg.rotation.x,
-        kind === 'low' ? -1.22 : knee ? -2.04 : -1.65,
-        weight
-      );
-      rig.rightShin.rotation.x =
-        blend(rig.rightShin.rotation.x, knee ? 1.86 : 0.18, weight) +
-        (knee ? 0.32 : 1.17) * load +
-        0.46 * Math.sin(recovery * Math.PI);
-      rig.leftLeg.rotation.x = blend(rig.leftLeg.rotation.x, -0.16, reach);
-      rig.leftShin.rotation.x = blend(rig.leftShin.rotation.x, 0.23, reach);
-      rig.rightArm.rotation.x += 0.61 * weight;
-      rig.leftArm.rotation.x -= 0.9 * weight;
-      rig.leftForearm.rotation.x -= 0.86 * weight;
-      return;
-    }
-    const left = kind === 'jab' || kind === 'hook' || kind === 'lead' || kind === 'palm',
-      hook = kind === 'hook' || kind === 'overhand',
-      shove = kind === 'shove';
-    const hand = left ? rig.leftArm : rig.rightArm,
-      elbow = left ? rig.leftForearm : rig.rightForearm;
-    const other = left ? rig.rightArm : rig.leftArm,
-      otherElbow = left ? rig.rightForearm : rig.leftForearm;
-    const sign = left ? 1 : -1;
-    rig.upperBody.rotation.y +=
-      sign * ((hook ? 0.86 : left ? 0.33 : 0.48) * reach - (hook ? 0.43 : 0.16) * load);
-    rig.upperBody.rotation.x += (shove ? 0.34 : 0.16) * reach;
-    hand.rotation.x = blend(hand.rotation.x, -0.84, weight) - 0.78 * reach + 0.38 * load;
-    if (kind === 'body') {
-      rig.upperBody.rotation.x += 0.24 * reach;
-      hand.rotation.x += 0.12 * reach;
-    } else if (kind === 'overhand') {
-      hand.rotation.x -= 0.64 * load + 0.2 * reach;
-    } else if (kind === 'palm') {
-      hand.rotation.x -= 0.16 * reach;
-    }
-    hand.rotation.z = sign * (hook ? -0.83 * load + 0.42 * reach : 0.15 * reach);
-    elbow.rotation.x = blend(elbow.rotation.x, -1.32, weight) + (hook ? 0.58 : 1.22) * reach;
-    other.rotation.x = blend(other.rotation.x, shove ? 0.56 : -0.89, weight);
-    otherElbow.rotation.x = blend(otherElbow.rotation.x, -1.37, weight);
-  }
-
-  private syncNpcRigs(): void {
-    this.nearWalkers.clear();
-    const p = this.sim.player;
-    const nearby = this.sim.npcs
-      .filter((n) => n.routeId !== undefined && !n.inPlayerVehicle)
-      .map((n) => ({ id: n.routeId!, d: (n.x - p.x) ** 2 + (n.z - p.z) ** 2 }))
-      .filter((n) => n.d < 10 * 10)
-      .sort((a, b) => a.d - b.d);
-    for (const n of nearby.slice(0, 6)) this.nearWalkers.add(n.id);
-    const aliveIds = new Set(
-      this.sim.npcs.filter((n) => n.routeId === undefined || this.nearWalkers.has(n.routeId)).map((n) => n.id)
-    );
-    for (const id of Object.keys(this.npcRigs)) {
-      if (!aliveIds.has(id)) {
-        const rig = this.npcRigs[id];
-        if (id.startsWith('walker_') || id.startsWith('unit_') || id.startsWith('crew_')) {
-          rig.root.visible = false;
-          this.spareWalkers.push(rig);
-        } else this.scene.remove(rig.root);
-        delete this.npcRigs[id];
-      }
-    }
-
-    for (const npc of this.sim.npcs) {
-      if (!aliveIds.has(npc.id)) continue;
-      let rig = this.npcRigs[npc.id];
-      if (!rig) {
-        const key = npc.officer ? 'officer:' + npc.officer.division : npc.appearance;
-        const slot =
-          npc.routeId === undefined && !npc.officer && !npc.gang
-            ? -1
-            : this.spareWalkers.findIndex((r) => r.root.name === key);
-        rig =
-          slot < 0
-            ? this.prepare(buildNpcCharacterMesh(npc.appearance, this.textures, true, npc.officer?.division))
-            : this.spareWalkers.splice(slot, 1)[0];
-        rig.root.name = key;
-        if (npc.routeId !== undefined) rig.root.scale.setScalar(0.91 + (npc.routeId % 7) * 0.024);
-        this.npcRigs[npc.id] = rig;
-        if (slot < 0) this.scene.add(rig.root);
-      }
-
-      const far = (npc.x - this.camera.position.x) ** 2 + (npc.z - this.camera.position.z) ** 2 > 130 ** 2;
-      rig.root.visible = !npc.inPlayerVehicle && !far;
-      if (npc.inPlayerVehicle || far) {
-        continue;
-      }
-
-      if (rig.service && npc.gang) {
-        const drawn = !npc.isDead && npc.knockdownTimer <= 0 && (npc.gang.hostile || npc.gang.war);
-        rig.service.gun.visible = drawn;
-        rig.service.flash.visible = drawn && npc.gang.flash > 0;
-        rig.service.trace.visible = false;
-      } else if (rig.service) {
-        const active =
-          !!npc.officer &&
-          !npc.isDead &&
-          npc.knockdownTimer <= 0 &&
-          this.sim.wantedLevel >= 2 &&
-          !npc.officer.grabbing &&
-          !npc.officer.emerging;
-        rig.service.gun.visible = active;
-        rig.service.flash.visible = active && !!npc.officer?.flash;
-        rig.service.trace.visible = rig.service.flash.visible;
-      }
-      if (rig.nameSprite) {
-        // Limit the projected width when a friend is close to the camera.
-        const distance = this.camera.position.distanceTo(rig.root.position);
-        const width = Math.min(2.5, distance * 0.27);
-        rig.nameSprite.scale.set(width, width * 0.248, 1);
-        rig.nameSprite.visible =
-          this.sim.phase === 'playing' &&
-          distance > 2.25 &&
-          !npc.isDead &&
-          npc.knockdownTimer <= 0 &&
-          npc.y <= 0.1;
-      }
-
-      rig.upperBody.position.set(0, 0, 0);
-      rig.root.rotation.order = 'YXZ';
-      rig.root.rotation.y = npc.yaw;
-      rig.root.rotation.x = npc.rotX;
-      rig.root.rotation.z = npc.rotZ;
-
-      // Move the pivot only as the body settles against the pavement.
-      const floor = npc.impact?.down ? 0.19 * Math.abs(Math.sin(npc.rotX)) : 0.17;
-      if (npc.isDead) {
-        const restingOnGround = npc.y <= 0.05;
-        rig.root.position.set(npc.x, restingOnGround ? floor : npc.y, npc.z);
-        rig.shadowDisc.visible = false;
-        rig.upperBody.position.y = 0;
-        rig.upperBody.rotation.set(0, 0, 0);
-        rig.leftLeg.position.y = 0.84;
-        rig.rightLeg.position.y = 0.84;
-        rig.leftLeg.rotation.set(0.14, 0, -0.18);
-        rig.rightLeg.rotation.set(-0.12, 0, 0.22);
-        rig.leftShin.rotation.x = 0.18;
-        rig.rightShin.rotation.x = 0.25;
-        rig.leftArm.rotation.set(-0.35, 0, -0.82);
-        rig.rightArm.rotation.set(0.25, 0, 0.88);
-        rig.leftForearm.rotation.x = -0.18;
-        rig.rightForearm.rotation.x = -0.22;
-        if (rig.faceMat.map !== this.textures.faceCalmMap) {
-          rig.faceMat.map = this.textures.faceCalmMap;
-          rig.faceMat.needsUpdate = true;
-        }
-        rig.emotionSprite.visible = false;
-        rig.headGroup.rotation.set(0.12, 0, 0.14);
-        continue;
-      }
-
-      rig.root.position.set(npc.x, npc.y <= 0.05 && npc.knockdownTimer > 0 ? floor : npc.y, npc.z);
-
-      if (npc.knockdownTimer > 0 || npc.y > 0.05) {
-        rig.shadowDisc.visible = false;
-        rig.upperBody.position.y = 0;
-        rig.upperBody.rotation.set(0, 0, 0);
-        rig.leftLeg.position.y = 0.84;
-        rig.rightLeg.position.y = 0.84;
-        const flail = npc.y > 0.15 ? Math.sin(this.sim.elapsedTime * 18) * 0.45 : 0;
-        rig.leftLeg.rotation.set(0.35 + flail, 0, 0);
-        rig.rightLeg.rotation.set(-0.35 - flail, 0, 0);
-        rig.leftShin.rotation.x = 0.32;
-        rig.rightShin.rotation.x = 0.48;
-        rig.leftArm.rotation.x = -1.35 + flail;
-        rig.rightArm.rotation.x = -1.05 - flail;
-        if (npc.impact?.down) {
-          const rise = Math.sin(-2 * npc.rotX);
-          // Arms settle alongside the torso, then brace against the ground on recovery.
-          rig.leftArm.rotation.x = -0.09 - 0.49 * rise;
-          rig.rightArm.rotation.x = -0.03 - 0.32 * rise;
-          rig.leftLeg.rotation.x = -0.26 - 0.68 * rise;
-          rig.rightLeg.rotation.x = -0.12 - 0.52 * rise;
-          rig.leftShin.rotation.x = 0.7 + 0.41 * rise;
-          rig.rightShin.rotation.x = 0.24 + 0.58 * rise;
-          rig.upperBody.rotation.x = 0.38 * rise;
-          this.pivotAtWaist(rig);
-        }
-        rig.leftArm.rotation.z = -0.55;
-        rig.rightArm.rotation.z = 0.55;
-        rig.leftForearm.rotation.x = -0.25;
-        rig.rightForearm.rotation.x = -0.25;
-        this.applyCharacterMoodAndHead(rig, false, false, this.sim.elapsedTime);
-        continue;
-      }
-
-      rig.shadowDisc.visible = true;
-      const isFriend = npc.role === 'friend';
-      const isExcited = isFriend && npc.greetPauseTimer > 0;
-      const isWalking = npc.impact
-        ? false
-        : npc.reaction
-          ? npc.reaction.moving
-          : npc.gang
-            ? npc.gang.running
-            : npc.officer
-              ? npc.officer.running
-              : npc.pauseTimer <= 0 && !isExcited;
-      const isSquadSprint = npc.recruited && !!npc.hurrying;
-      gait(
-        rig,
-        npc.walkCycle,
-        isWalking,
-        isSquadSprint || !!npc.officer || !!npc.gang?.running || !!npc.reaction?.fleeing,
-        isExcited,
-        this.sim.elapsedTime
-      );
-      if (npc.gang && (npc.gang.aim > 0 || npc.gang.flash > 0)) {
-        rig.leftArm.rotation.set(-1.48 - npc.gang.flash, 0, 0.18);
-        rig.leftForearm.rotation.x = -0.08;
-        rig.rightArm.rotation.set(-1.2, 0, -0.48);
-        rig.rightForearm.rotation.x = -0.6;
-        this.pivotAtWaist(rig);
-      }
-      if (npc.officer && rig.service) {
-        const o = npc.officer,
-          kit = rig.service;
-        if (o.stun > 0) rig.upperBody.rotation.x = -0.23;
-        else if (o.emerging) {
-          rig.upperBody.rotation.x = (0.45 * o.emerging) / 0.45;
-          rig.leftArm.rotation.z = -0.86;
-        } else if (o.grabbing) {
-          rig.upperBody.rotation.x = 0.24;
-          rig.leftArm.rotation.set(-1.27, 0, -0.12);
-          rig.rightArm.rotation.set(-1.38, 0, 0.14);
-          rig.leftForearm.rotation.x = rig.rightForearm.rotation.x = -0.33;
-        } else if (o.aim || o.flash) {
-          rig.leftArm.rotation.set(-1.45 - o.flash, 0, 0.24);
-          rig.leftForearm.rotation.x = -0.12;
-          rig.rightArm.rotation.set(-1.12, 0, -0.46);
-          rig.rightForearm.rotation.x = -0.65;
-          rig.upperBody.rotation.set(0.05, 0, 0);
-          kit.trace.scale.z = Math.max(0.1, Math.hypot(o.shot.x - npc.x, o.shot.z - npc.z) - 0.8);
-          kit.trace.rotation.x = 0.34 / kit.trace.scale.z;
-        } else if (kit.gun.visible) {
-          rig.leftArm.rotation.x = -0.42;
-          rig.leftForearm.rotation.x = -0.57;
-        } else if (!o.running) {
-          rig.leftArm.rotation.x = rig.rightArm.rotation.x = -1.25;
-          rig.leftForearm.rotation.x = rig.rightForearm.rotation.x = -0.3;
-        }
-        this.pivotAtWaist(rig);
-      }
-      if (npc.impact || (npc.reaction && !npc.reaction.fleeing)) {
-        const r = npc.reaction,
-          recoil = flinch(npc);
-        const { extension, pull } = r ? counterPose(r) : { extension: 0, pull: 0 };
-        const side = r?.side ?? 1;
-        rig.upperBody.rotation.x = 0.08 - 0.44 * recoil + 0.12 * extension;
-        rig.upperBody.rotation.y = side * (0.37 * pull - 0.52 * extension + 0.23 * recoil);
-        rig.leftArm.rotation.x = rig.rightArm.rotation.x = -0.78;
-        rig.leftForearm.rotation.x = rig.rightForearm.rotation.x = -1.48;
-        const hand = side === 1 ? rig.rightArm : rig.leftArm;
-        hand.rotation.x += 0.45 * pull - 0.84 * extension;
-        (side === 1 ? rig.rightForearm : rig.leftForearm).rotation.x += 1.34 * extension;
-        this.pivotAtWaist(rig);
-      }
-      this.applyCharacterMoodAndHead(rig, isExcited, isWalking, this.sim.elapsedTime);
-    }
-  }
-
-  /** Seat Nurislam on a bike and lean him with it. */
-  private poseRider(v: VehicleState): void {
+  /** Nurislam, wherever he is: on foot, in the water, in the air or behind a wheel. */
+  private syncPlayer(dt: number): void {
+    this.dress();
     const rig = this.playerRig,
-      motor = v.specId === 'steppe_bike';
+      { sim } = this;
     rig.root.visible = true;
-    rig.shadowDisc.visible = false;
-    rig.root.rotation.order = 'YXZ';
-    rig.root.rotation.set(v.pitchAngle, v.yaw, v.rollAngle);
-    _vecA.set(0, motor ? 0.04 : -0.1, motor ? -0.36 : -0.24).applyEuler(rig.root.rotation);
-    rig.root.position.set(v.x + _vecA.x, v.y + _vecA.y, v.z + _vecA.z);
-    rig.upperBody.position.set(0, 0, 0);
-    rig.upperBody.rotation.set(motor ? 0.5 : 0.36, 0, 0);
-    this.pivotAtWaist(rig);
-    const pedal = motor ? 0 : Math.sin(v.wheelSpin * 0.45) * 0.42;
-    rig.leftLeg.position.y = rig.rightLeg.position.y = 0.84;
-    rig.leftLeg.rotation.set(-1.18 + pedal, 0, 0.13);
-    rig.rightLeg.rotation.set(-1.18 - pedal, 0, -0.13);
-    rig.leftShin.rotation.x = 1.42 - pedal;
-    rig.rightShin.rotation.x = 1.42 + pedal;
-    rig.leftArm.rotation.set(motor ? -1.42 : -1.25, 0, 0.12);
-    rig.rightArm.rotation.set(motor ? -1.42 : -1.25, 0, -0.12);
-    rig.leftForearm.rotation.x = rig.rightForearm.rotation.x = -0.28;
-    rig.headGroup.rotation.set(motor ? -0.34 : -0.22, 0, 0);
-    const a = this.sim.street.arms;
-    if (a.ready > 0 || a.aiming) {
-      const turn = this.camOrbitYaw;
-      rig.leftArm.rotation.set(-1.75, turn, 0.1);
-      rig.leftForearm.rotation.x = -0.05;
-    }
+    shapeBody(rig, sim.stats.muscle, sim.street.fat);
+    this.nurislam.update(sim, dt, this.chase.orbitYaw);
+    this.nurislam.actor.apply(rig);
+    rig.shadowDisc.visible = sim.player.y < 3 && !inWater(sim.player) && !this.nurislam.vehicle && !sim.player.tumble;
+    face(rig, this.textures, sim.player.greetTimer > 0 || Boolean(sim.activeDialogue), this.stage.brightness);
     rig.emotionSprite.visible = false;
   }
 
@@ -1135,8 +856,9 @@ export class TarazWorldEngine {
     // macOS never reports the release of a key pressed together with Command.
     if (e.metaKey) return;
     const code = e.code;
-    // Ctrl sits down, so Ctrl+S, Ctrl+D and friends must not open browser dialogs.
-    if (e.ctrlKey && /^Key[A-Z]$/.test(code)) e.preventDefault();
+    // Ctrl sits down, so Ctrl+S, Ctrl+D and friends must not open browser dialogs. Alt walks.
+    if ((e.ctrlKey || e.altKey) && /^(Key[A-Z]|Arrow\w+)$/.test(code)) e.preventDefault();
+    if (code === 'AltLeft' || code === 'AltRight') e.preventDefault();
     if (
       ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'ControlLeft', 'ControlRight'].includes(
         code
@@ -1173,7 +895,7 @@ export class TarazWorldEngine {
       if (code === 'KeyY') return this.triggerPlayerAction('style');
       if (code === 'KeyC') {
         this.wideView = !this.wideView;
-        this.camOrbitYaw = this.camOrbitPitch = 0;
+        this.chase.orbitYaw = this.chase.orbitPitch = 0;
         this.sim.toastText = this.wideView ? 'Wide camera' : 'Chase camera';
         this.sim.toastTimer = 1.4;
         return;
@@ -1192,6 +914,8 @@ export class TarazWorldEngine {
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
+    // Some browsers open their menu when Alt is let go.
+    if (e.key === 'Alt' && this.sim.phase === 'playing') e.preventDefault();
     this.heldKeys.delete(e.code);
   };
 
@@ -1225,8 +949,8 @@ export class TarazWorldEngine {
         this.lastPointerY = e.clientY;
         if (onFoot) {
           // Look where the camera was looking, then steer the sights with the mouse.
-          this.sim.player.yaw += this.camOrbitYaw;
-          this.camOrbitYaw = this.camOrbitPitch = 0;
+          this.sim.player.yaw += this.chase.orbitYaw;
+          this.chase.orbitYaw = this.chase.orbitPitch = 0;
         }
         try {
           void Promise.resolve(this.renderer.domElement.requestPointerLock()).catch(() => {});
@@ -1253,7 +977,7 @@ export class TarazWorldEngine {
     this.lastPointerY = e.clientY;
     this.pointerDownX = e.clientX;
     this.pointerDownY = e.clientY;
-    this.orbitIdleTimer = 0;
+    this.chase.touched();
   }
 
   private handleMouseMove = (e: PointerEvent): void => {
@@ -1264,10 +988,10 @@ export class TarazWorldEngine {
         my = locked ? e.movementY : e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
-      if (getPlayerVehicle(this.sim)) this.camOrbitYaw -= mx * 0.0038;
+      if (getPlayerVehicle(this.sim)) this.chase.orbitYaw -= mx * 0.0038;
       else this.sim.player.yaw -= mx * 0.0032;
       this.aimPitch = Math.max(-0.7, Math.min(0.85, this.aimPitch - my * 0.0026));
-      this.orbitIdleTimer = 0;
+      this.chase.touched();
       return;
     }
     if (!this.isOrbitDragging || e.pointerId !== this.orbitPointer) return;
@@ -1275,9 +999,9 @@ export class TarazWorldEngine {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    this.camOrbitYaw -= dx * 0.0065;
-    this.camOrbitPitch = Math.max(-0.24, Math.min(0.68, this.camOrbitPitch + dy * 0.005));
-    this.orbitIdleTimer = 0;
+    this.chase.orbitYaw -= dx * 0.0065;
+    this.chase.orbitPitch = Math.max(-0.24, Math.min(0.68, this.chase.orbitPitch + dy * 0.005));
+    this.chase.touched();
   };
 
   private handleMouseUp = (e: PointerEvent): void => {
@@ -1398,6 +1122,7 @@ export class TarazWorldEngine {
       descend:
         this.heldKeys.has('KeyZ') || this.heldKeys.has('ControlLeft') || this.heldKeys.has('ControlRight'),
       sprint,
+      walk: !sprint && (this.heldKeys.has('AltLeft') || this.heldKeys.has('AltRight')),
       interactJustPressed,
       jumpJustPressed,
       sitJustPressed,
@@ -1414,7 +1139,7 @@ export class TarazWorldEngine {
       weaponSlot: slot,
       weaponStep: step,
       beat,
-      viewYaw: this.sim.player.yaw + this.camOrbitYaw,
+      viewYaw: this.sim.player.yaw + this.chase.orbitYaw,
       ...this.sights(),
     };
   }
@@ -1515,7 +1240,7 @@ export class TarazWorldEngine {
       this.progressed = true;
       this.snapCamera();
       this.syncVehicleRigs();
-      this.syncNpcRigs();
+      this.syncPeople(this.frameTime);
       this.audio.playChime('pickup');
       this.onHudUpdate(buildHudSnapshot(this.sim));
     }
@@ -1536,10 +1261,10 @@ export class TarazWorldEngine {
     this.hitQueued = false;
     this.heavyQueued = false;
     this.isOrbitDragging = false;
-    this.camOrbitYaw = 0;
-    this.camOrbitPitch = 0;
+    this.chase.orbitYaw = 0;
+    this.chase.orbitPitch = 0;
     this.syncVehicleRigs();
-    this.syncNpcRigs();
+    this.syncPeople(this.frameTime);
     this.onHudUpdate(buildHudSnapshot(this.sim));
     this.stationReady = false;
   }
@@ -1574,7 +1299,7 @@ export class TarazWorldEngine {
     this.sim.toastText = 'Welcome back, Nurislam';
     this.snapCamera();
     this.syncVehicleRigs();
-    this.syncNpcRigs();
+    this.syncPeople(this.frameTime);
     this.onHudUpdate(buildHudSnapshot(this.sim));
     return true;
   }
@@ -1584,7 +1309,20 @@ export class TarazWorldEngine {
     this.sim.outcome = 'none';
     this.setPhase('playing');
   }
+  /** How far the camera can go back before something solid is in the way. */
+  private wallAlong = (from: THREE.Vector3, direction: THREE.Vector3, length: number): number => {
+    _raycaster.set(from, direction);
+    _raycaster.far = length;
+    this.cameraCandidates.length = 0;
+    for (const { mesh, bounds } of this.cameraSolids)
+      if (bounds.distanceToPoint(from) < length && _raycaster.ray.intersectsBox(bounds)) this.cameraCandidates.push(mesh);
+    const hits = this.cameraHits;
+    hits.length = 0;
+    _raycaster.intersectObjects(this.cameraCandidates, false, hits);
+    return hits[0]?.distance ?? Infinity;
+  };
   private snapCamera(): void {
+    this.chase.snap();
     const car = getPlayerVehicle(this.sim);
     const { x, z, yaw } = car ?? this.sim.player;
     const fx = Math.sin(yaw),
@@ -1638,10 +1376,10 @@ export class TarazWorldEngine {
     this.hitQueued = false;
     this.heavyQueued = false;
     this.isOrbitDragging = false;
-    this.camOrbitYaw = 0;
-    this.camOrbitPitch = 0;
+    this.chase.orbitYaw = 0;
+    this.chase.orbitPitch = 0;
     this.syncVehicleRigs();
-    this.syncNpcRigs();
+    this.syncPeople(this.frameTime);
     this.trainGroup.position.set(TRAIN_REST_X, 0, TRAIN_REST_Z);
     this.clearParticles();
     this.progressed = false;
@@ -1730,44 +1468,15 @@ export class TarazWorldEngine {
   // Two trackside cuts, then a continuous move into the ordinary third-person camera.
   private arrivalCamera(t: number) {
     this.syncVehicleRigs();
-    this.syncNpcRigs();
-    const dimash = this.npcRigs.npc_dimash;
+    this.syncPeople(this.frameTime);
+    const dimash = this.cast.rigOf('npc_dimash');
     const smooth = THREE.MathUtils.smoothstep;
     const place = (out: THREE.Vector3, along: number, height: number, across: number) => {
       const p = stationPoint(along, across);
       out.set(p.x, height, p.z);
     };
-    const walking = t < INTRO_LENGTH;
-    // Start just inside the door. Step down to the platform, then split into two lanes.
-    const exit = (rig: CharacterVisualRig, friend: boolean) => {
-      const age = t - STEP_OUT - (friend ? 0.57 : 0);
-      rig.root.visible = age >= 0;
-      if (age < 0) return;
-      const u = Math.min(1, age / (INTRO_LENGTH - STEP_OUT - (friend ? 0.57 : 0)));
-      const lane = (friend ? 1.16 : -0.86) * smooth(u, 0.05, 0.73);
-      const dist = 1.62 + (friend ? 6.03 : 6.48) * (1 - (1 - u) ** 1.33);
-      const y = 0.86 - 0.42 * smooth(age, 0, 0.17) - 0.44 * smooth(age, 0.17, 0.43);
-      place(rig.root.position, lane, y, -dist);
-      rig.root.rotation.y = TARAZ_STATION_YAW - Math.PI - (friend ? 1 : -1) * 0.31 * Math.sin(u * Math.PI);
-      gait(rig, (dist - 1.62) * 2.85, walking, false, false, t);
-      // Keep feet planted on the last frame as the camera yields to the player.
-      const stride = 1 - smooth(t, INTRO_LENGTH - 0.39, INTRO_LENGTH);
-      for (const limb of [rig.leftArm, rig.rightArm, rig.leftLeg, rig.rightLeg, rig.leftShin, rig.rightShin])
-        limb.rotation.x *= stride;
-      rig.upperBody.position.y *= stride;
-      rig.shadowDisc.position.y = 0.056 - y;
-      rig.upperBody.rotation.x += 0.14 * (1 - smooth(age, 0, 0.62));
-      if (rig.nameSprite) rig.nameSprite.visible = false;
-    };
-    if (walking) {
-      exit(this.playerRig, false);
-      if (dimash) exit(dimash, true);
-    } else {
-      this.playerRig.root.visible = true;
-      this.playerRig.root.position.set(this.sim.player.x, 0, this.sim.player.z);
-      this.playerRig.root.rotation.y = this.sim.player.yaw;
-      gait(this.playerRig, 0, false, false, false, 0);
-    }
+    // Both friends step down to the platform, then split into two lanes.
+    this.arrival.update(t, this.playerRig, dimash, this.sim.player, this.stage.brightness, this.textures);
     if (t < TRAIN_STOP) {
       // The westbound locomotive crosses the square below a descending crane.
       const k = (t - ARRIVAL_START) / (TRAIN_STOP - ARRIVAL_START);
@@ -1807,7 +1516,7 @@ export class TarazWorldEngine {
     this.stage.jumped();
     this.updateMusic();
     document.body.dataset.state = 'playing';
-    this.camOrbitYaw = this.camOrbitPitch = 0;
+    this.chase.orbitYaw = this.chase.orbitPitch = 0;
     this.isOrbitDragging = false;
     this.arrivalCamera(INTRO_LENGTH);
     this.onHudUpdate(buildHudSnapshot(this.sim));
@@ -1832,6 +1541,7 @@ export class TarazWorldEngine {
     this.meter.frame(rawDt);
     this.lastTimeMs = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    this.frameTime = dt;
     if (this.sim.phase === 'playing') this.keepPace(rawDt);
 
     // One clock drives the river, the trees, the grass and the clouds.
@@ -1850,7 +1560,7 @@ export class TarazWorldEngine {
         }
       }
       stepNpcs(this.sim.npcs, 0, -999, 0, false, dt, this.sim.aabbs, null, false);
-      this.syncNpcRigs();
+      this.syncPeople(dt);
     } else if (this.sim.phase === 'intro') {
       const introFinished = stepIntroCutscene(this.sim, rawDt);
       if (introFinished) this.arrive();
@@ -2134,121 +1844,9 @@ export class TarazWorldEngine {
         this.sim.phase === 'playing' && this.sim.street.flight.jetpack && this.sim.player.y > 0.2,
         w.kind === 'rain' ? 2600 : 520
       );
-      this.syncVehicleRigs();
-      this.syncNpcRigs();
-
-      // Player on-foot rig visibility & pose animation (Walk, Sprint, Jump, Sit, Wave)
-      this.dress();
-      const body = this.playerRig.upperBody;
-      // Muscle shows in the shoulders, food around the waist.
-      const build = 1 + this.sim.stats.muscle * 0.0011;
-      body.scale.set(
-        build + Math.max(0, this.sim.street.fat - 10) * 0.0024,
-        1,
-        1 + Math.max(0, this.sim.street.fat - 10) * 0.0044
-      );
-      if (car && VEHICLE_SPECS[car.specId].twoWheels) this.poseRider(car);
-      else if (car) {
-        this.playerRig.root.visible = false;
-      } else {
-        this.playerRig.root.visible = true;
-        this.playerRig.root.rotation.set(0, 0, 0);
-        this.playerRig.root.rotation.y = this.sim.player.yaw + this.sim.combat.assistYaw;
-        this.playerRig.upperBody.position.set(0, 0, 0);
-
-        if (this.sim.player.isSitting) {
-          const onBench = Boolean(this.sim.player.sitBenchLabel?.includes('Bench'));
-          this.playerRig.root.position.set(this.sim.player.x, 0, this.sim.player.z);
-          this.playerRig.shadowDisc.position.y = 0.02;
-          this.playerRig.upperBody.position.y = onBench ? -0.24 : -0.66;
-          this.playerRig.upperBody.rotation.set(0, 0, 0);
-          this.playerRig.leftLeg.position.y = onBench ? 0.56 : 0.16;
-          this.playerRig.rightLeg.position.y = onBench ? 0.56 : 0.16;
-          this.playerRig.leftLeg.rotation.x = -Math.PI * 0.48;
-          this.playerRig.rightLeg.rotation.x = -Math.PI * 0.48;
-          this.playerRig.leftShin.rotation.x = Math.PI * 0.46;
-          this.playerRig.rightShin.rotation.x = Math.PI * 0.46;
-          this.playerRig.leftArm.rotation.x = -0.35;
-          this.playerRig.rightArm.rotation.x = -0.35;
-          this.playerRig.leftArm.rotation.z = -0.05;
-          this.playerRig.rightArm.rotation.z = 0.05;
-          this.playerRig.leftForearm.rotation.x = -0.45;
-          this.playerRig.rightForearm.rotation.x = -0.45;
-        } else if (!this.sim.player.isGrounded || this.sim.player.y > 0.05) {
-          this.playerRig.root.position.set(this.sim.player.x, this.sim.player.y, this.sim.player.z);
-          this.playerRig.shadowDisc.position.y = 0.02 - this.sim.player.y;
-          this.playerRig.upperBody.position.y = 0;
-          this.playerRig.upperBody.rotation.set(0.08, 0, 0);
-          this.playerRig.leftLeg.position.y = 0.84;
-          this.playerRig.rightLeg.position.y = 0.84;
-          this.playerRig.leftLeg.rotation.x = -0.45;
-          this.playerRig.rightLeg.rotation.x = 0.28;
-          this.playerRig.leftShin.rotation.x = 0.72;
-          this.playerRig.rightShin.rotation.x = 0.35;
-          this.playerRig.leftArm.rotation.x = -0.82;
-          this.playerRig.rightArm.rotation.x = -0.82;
-          this.playerRig.leftArm.rotation.z = -0.18;
-          this.playerRig.rightArm.rotation.z = 0.18;
-          this.playerRig.leftForearm.rotation.x = -0.65;
-          this.playerRig.rightForearm.rotation.x = -0.65;
-        } else {
-          this.playerRig.root.position.set(this.sim.player.x, 0, this.sim.player.z);
-          gait(
-            this.playerRig,
-            this.sim.player.walkCycle,
-            pSpeed > 0.3,
-            Boolean(this.sim.player.isSprinting),
-            false,
-            this.sim.elapsedTime
-          );
-        }
-
-        this.playerRig.shadowDisc.visible = this.sim.player.y < 3;
-        if (currentRoom(this.sim.player)) this.playerRig.shadowDisc.position.y += 0.106;
-        const { swing, guard, recoil } = this.sim.combat;
-        // Keep hands up briefly between combo taps, blending into the normal gait.
-        const ready = THREE.MathUtils.smoothstep(this.sim.combat.window, 0, 0.28);
-        if (ready && !guard) {
-          const boxing = this.sim.combat.style === 1;
-          const blend = THREE.MathUtils.lerp;
-          this.playerRig.leftArm.rotation.x = blend(this.playerRig.leftArm.rotation.x, -0.77, ready);
-          this.playerRig.rightArm.rotation.x = blend(this.playerRig.rightArm.rotation.x, -0.64, ready);
-          for (const arm of [this.playerRig.leftForearm, this.playerRig.rightForearm])
-            arm.rotation.x = blend(arm.rotation.x, boxing ? -1.78 : -1.39, ready);
-          this.playerRig.upperBody.rotation.y += 0.18 * ready;
-        }
-        if (swing) {
-          this.poseStrike(this.playerRig, swing);
-        } else if (guard) {
-          this.playerRig.upperBody.rotation.x = 0.21;
-          this.playerRig.leftArm.rotation.x = this.playerRig.rightArm.rotation.x = -1.05;
-          this.playerRig.leftForearm.rotation.x = this.playerRig.rightForearm.rotation.x = -1.77;
-        } else if (this.sim.player.greetTimer > 0 && !this.sim.player.isSitting) {
-          this.playerRig.rightArm.rotation.x = -2.22;
-          this.playerRig.rightArm.rotation.z = 0.34 + Math.sin(this.sim.elapsedTime * 16) * 0.26;
-          this.playerRig.rightForearm.rotation.x = -0.58 - Math.sin(this.sim.elapsedTime * 16) * 0.22;
-        }
-        if (!swing && !guard && !this.sim.player.isSitting) {
-          this.fx.pose(this.sim, this.playerRig);
-          if (this.sim.street.flight.canopy) {
-            for (const arm of [this.playerRig.leftArm, this.playerRig.rightArm]) arm.rotation.x = -2.75;
-            this.playerRig.leftForearm.rotation.x = this.playerRig.rightForearm.rotation.x = -0.2;
-          }
-        }
-        if (swing || guard || recoil) {
-          this.playerRig.upperBody.rotation.x -= 0.24 * recoil;
-          this.playerRig.upperBody.rotation.z += 0.08 * recoil;
-          this.pivotAtWaist(this.playerRig);
-        }
-        const playerExcited = this.sim.player.greetTimer > 0 || Boolean(this.sim.activeDialogue);
-        this.applyCharacterMoodAndHead(
-          this.playerRig,
-          playerExcited,
-          pSpeed > 0.3 && !this.sim.player.isSitting,
-          this.sim.elapsedTime
-        );
-        this.playerRig.emotionSprite.visible = false;
-      }
+      this.syncVehicleRigs(dt);
+      this.syncPeople(dt);
+      this.syncPlayer(dt);
 
       // Mission beacons visibility & spin
       for (const m of TARAZ_MISSIONS) {
@@ -2333,133 +1931,20 @@ export class TarazWorldEngine {
       this.fx.update(this.sim, dt, this.camera, this.windTimeUniform.value);
       this.updateParticles(dt);
 
-      // Damped Third-Person Chase Camera + LMB Drag Orbit + Speed FOV + Wall Pull-In + Trauma Shake
-      if (!this.isOrbitDragging) {
-        this.orbitIdleTimer += dt;
-        if (this.orbitIdleTimer > 2.2 && car && pSpeed > 4.5) {
-          const recenterAlpha = 1 - Math.exp(-2.2 * dt);
-          this.camOrbitYaw += (0 - this.camOrbitYaw) * recenterAlpha;
-          this.camOrbitPitch += (0 - this.camOrbitPitch) * recenterAlpha;
-        }
-      }
-
-      // Combat never reframes the camera or changes the player's orbit.
-      // On boarding, cut directly to the long chase arm so the camera
-      // never interpolates through the side windows or roof of a bus.
-      const bus = car?.specId === 'city_bus';
-      const boarding = bus && !this.ridingBus;
-      this.ridingBus = bus;
-      if (boarding) this.camOrbitYaw = this.camOrbitPitch = 0;
-      const viewYaw = this.sim.player.yaw + this.camOrbitYaw;
-      const vfx = Math.sin(viewYaw);
-      const vfz = Math.cos(viewYaw);
-      const swim = inWater(this.sim.player);
-      const baseDist = bus
-        ? this.wideView
-          ? 20
-          : 15
-        : this.wideView
-          ? car
-            ? 14
-            : 7.5
-          : swim
-            ? 4.45
-            : car
-              ? 9.25 + Math.min(4.2, pSpeed * 0.1)
-              : this.sim.street.flight.jetpack || this.sim.street.flight.canopy
-                ? 7.6
-                : 4.85;
-      const basePitch = this.wideView ? 0.46 : swim ? 0.173 : car ? 0.31 : 0.245;
-      const pitch = Math.max(0.08, Math.min(1.05, basePitch + this.camOrbitPitch));
-      const horizDist = baseDist * Math.cos(pitch);
-      const camH = baseDist * Math.sin(pitch) + (bus ? 2.5 : 1.1);
-
-      const high = this.sim.player.y;
-      const playerLift = car ? car.y * 0.65 : high < 2.5 ? high * 0.55 : high - 1.1;
-      _vecA.set(this.sim.player.x, (bus ? 2.55 : 1.4) + playerLift, this.sim.player.z); // anchor
-      _vecB.set(this.sim.player.x - vfx * horizDist, camH + playerLift, this.sim.player.z - vfz * horizDist);
-
-      // Sights up: over the right shoulder, the crosshair dead ahead.
-      const sighting = this.aimHeld && !car && this.sim.street.arms.aiming;
-      if (sighting) {
-        const eye = this.shoulder(this.sim.player.yaw),
-          flat = Math.cos(this.aimPitch);
-        _vecA.set(eye.x, eye.y, eye.z);
-        _vecB.set(
-          eye.x - Math.sin(this.sim.player.yaw) * flat * 2.5,
-          eye.y - Math.sin(this.aimPitch) * 2.5,
-          eye.z - Math.cos(this.sim.player.yaw) * flat * 2.5
-        );
-      }
-      // Sweep the smoothed chase arm. Clipping the goal before interpolation let the
-      // camera cut through a doorway on a tight turn, especially in wide view.
-      const fast = this.sim.street.flight.jetpack || !this.sim.player.isGrounded;
-      const posAlpha = 1 - Math.exp(-(sighting ? 24 : this.isOrbitDragging || fast ? 14 : 7.5) * dt);
-      const jumped = this.camPos.distanceToSquared(_vecA) >= 30 * 30;
-      if (!boarding && !jumped) _vecB.lerp(this.camPos, 1 - posAlpha);
-      _vecC.subVectors(_vecB, _vecA);
-      const desiredLen = _vecC.length();
-      if (desiredLen > 0.1) {
-        _vecC.divideScalar(desiredLen);
-        _raycaster.set(_vecA, _vecC);
-        _raycaster.far = desiredLen;
-        this.cameraCandidates.length = 0;
-        for (const { mesh, bounds } of this.cameraSolids) {
-          if (bounds.distanceToPoint(_vecA) < desiredLen && _raycaster.ray.intersectsBox(bounds))
-            this.cameraCandidates.push(mesh);
-        }
-        const hits = this.cameraHits;
-        hits.length = 0;
-        _raycaster.intersectObjects(this.cameraCandidates, false, hits);
-        if (hits.length > 0 && hits[0].distance < desiredLen) {
-          const pull = Math.max(car ? 2.6 : 0.16, hits[0].distance - (car ? 0.8 : 0.32));
-          _vecB.copy(_vecA).addScaledVector(_vecC, pull);
-        }
-      }
-
-      this.camPos.copy(_vecB);
-      if (!car && this.camPos.distanceToSquared(_vecA) < 0.86) this.playerRig.root.visible = false;
-
-      const lookAhead = Math.abs(this.camOrbitYaw) > 0.15 ? 1.2 : car ? 7.0 : 3.0;
-      _vecA.set(
-        this.sim.player.x + vfx * lookAhead,
-        (swim ? 0.29 : bus ? 2.42 : car ? 1.9 : 1.55) + playerLift,
-        this.sim.player.z + vfz * lookAhead
-      );
-      if (sighting) {
-        const eye = this.shoulder(this.sim.player.yaw),
-          flat = Math.cos(this.aimPitch);
-        _vecA.set(
-          eye.x + Math.sin(this.sim.player.yaw) * flat * 30,
-          eye.y + Math.sin(this.aimPitch) * 30,
-          eye.z + Math.cos(this.sim.player.yaw) * flat * 30
-        );
-      }
-      const lookAlpha = sighting ? 1 : 1 - Math.exp(-(this.isOrbitDragging ? 16 : 10.0) * dt);
-      // After a respawn, look at the new place at once instead of sweeping across the city.
-      this.camTarget.lerp(_vecA, boarding || jumped ? 1 : lookAlpha);
-
-      const targetFov = sighting ? 44 : car ? 56 + Math.min(14, pSpeed * 0.36) : 55;
-      if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-        this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-6 * dt));
-        this.camera.updateProjectionMatrix();
-      }
-
-      this.camera.position.copy(this.camPos);
-      this.camera.lookAt(this.camTarget);
-
-      // Decaying trauma * trauma shake
-      if (this.sim.cameraTrauma > 0.01) {
-        const shake = this.sim.cameraTrauma * this.sim.cameraTrauma;
-        _euler.set(
-          (Math.random() - 0.5) * 0.045 * shake,
-          (Math.random() - 0.5) * 0.045 * shake,
-          (Math.random() - 0.5) * 0.06 * shake
-        );
-        this.camera.rotation.x += _euler.x;
-        this.camera.rotation.y += _euler.y;
-        this.camera.rotation.z += _euler.z;
-      }
+      const body = this.nurislam.actor,
+        aiming = this.aimHeld && !car && this.sim.street.arms.aiming;
+      this.chase.update(this.sim, {
+        dt,
+        wide: this.wideView,
+        dragging: this.isOrbitDragging,
+        sights: aiming ? this.aimPitch : null,
+        beat: body.stride.phase,
+        sprint: body.go * body.stride.mix[2],
+        dip: this.nurislam.sag,
+        wall: this.wallAlong,
+      });
+      if (this.chase.inside) this.playerRig.root.visible = false;
+      this.chase.apply(this.camera, this.sim.cameraTrauma);
 
       // Throttled HUD snapshot (~10Hz)
       this.hudThrottleAccum += dt;

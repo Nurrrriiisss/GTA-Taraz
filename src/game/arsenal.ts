@@ -1,5 +1,7 @@
 // Weapons, hitscan, rockets, burning cars and explosions.
 import { clearReach, fright, moveNpc } from './combat';
+import { bulletHole } from './damage/crash';
+import { buffet, burst } from './damage/wear';
 import { vehicleSpec } from './response';
 import { collisionIndex } from './spatial';
 import { carStruck, groundStruck, wallStruck, type Struck } from './surfaces';
@@ -417,6 +419,7 @@ function explodeCar(sim: WorldSimState, v: VehicleState) {
   v.y = Math.max(v.y, 0.1);
   if (v.aiRole !== 'target') v.aiRole = v.aiRole === 'police' ? 'police' : 'none';
   v.driver = undefined;
+  burst(sim, v);
   const spec = vehicleSpec(v);
   blast(sim, v.x, v.y + 0.8, v.z, 7.5, 150, true, v.id, {
     // What burns is petrol, and a bus carries more of it than a motorbike.
@@ -462,6 +465,7 @@ export function blast(
       heavy = Math.min(1, 1500 / vehicleSpec(v).mass);
     v.vx += ((v.x - x) / Math.max(1, d)) * 11 * k * heavy;
     v.vz += ((v.z - z) / Math.max(1, d)) * 11 * k * heavy;
+    buffet(sim, v, x, z, k);
     damageCar(sim, v, power * 0.62 * k);
   }
   if (!p.inVehicleId && away < radius && Math.abs(p.y - y) < radius) {
@@ -545,6 +549,7 @@ function shoot(sim: WorldSimState, yaw: number, pitch: number, height: number) {
         if (hit.car.aiRole === 'traffic') hit.car.aiSpeedTarget = 24;
       }
       const mark = markOf(hit, sy, sp);
+      if (mark && hit.car && !hit.car.wreck) bulletHole(sim, hit.car, mark.surface, mark);
       if (mark) sim.events.push({ type: 'ricochet', ...mark, car: hit.car?.id, intensity: hit.npc ? 1 : 0 });
     }
     if (touched) a.skill = Math.min(100, a.skill + 0.35);
@@ -706,6 +711,7 @@ export function stepWrecks(sim: WorldSimState, dt: number) {
       aiRole: v.wreck.role,
       wreck: undefined,
       burn: undefined,
+      damage: undefined,
       hp: v.maxHp,
       y: 0,
       vy: 0,

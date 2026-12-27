@@ -101,7 +101,10 @@ test('The bumper, not the middle of the car, stops at a wall', () => {
     hp: 1e6,
   });
   run(sim, 1.5, { forward: true });
-  const nose = { x: car.x + Math.sin(car.yaw) * 2.2, z: car.z + Math.cos(car.yaw) * 2.2 };
+  // The crash has made it shorter by as much as the bodywork is dented.
+  const long = 2.2 - car.damage!.outline.front;
+  assert.ok(long < 2.15);
+  const nose = { x: car.x + Math.sin(car.yaw) * long, z: car.z + Math.cos(car.yaw) * long };
   const pushed = resolveCircleAABBCollision(nose.x, nose.z, 0, 0, 0.01, wall);
   assert.ok(Math.hypot(pushed.x - nose.x, pushed.z - nose.z) < 0.12);
 });

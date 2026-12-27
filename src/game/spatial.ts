@@ -33,13 +33,14 @@ export class SpatialIndex<T> {
   }
 }
 
-export function indexBox(grid: SpatialIndex<AABB>, box: AABB) {
+/** Enters a box, or something that stands for it, under all the squares it can be touched from. */
+export function indexBox<T = AABB>(grid: SpatialIndex<T>, box: AABB, item: T = box as T) {
   const c = Math.abs(Math.cos(box.yaw ?? 0)),
     s = Math.abs(Math.sin(box.yaw ?? 0));
   const w = (box.maxX - box.minX) / 2,
     d = (box.maxZ - box.minZ) / 2;
   // Extra clearance covers the maximum vehicle collision radius.
-  grid.add(box, box.minX + w, box.minZ + d, w * c + d * s + 4, w * s + d * c + 4);
+  grid.add(item, box.minX + w, box.minZ + d, w * c + d * s + 4, w * s + d * c + 4);
 }
 
 const indexes = new WeakMap<AABB[], SpatialIndex<AABB>>();

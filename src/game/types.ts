@@ -81,6 +81,8 @@ export interface VehicleState {
   /** Seconds until a burning engine explodes. */
   burn?: number;
   wreck?: { age: number; role: 'none' | 'traffic' };
+  /** Dents, broken parts and hurt machinery. A sound vehicle has none. See damage/. */
+  damage?: import('./damage/state').Damage;
   tune?: import('./market').Tune;
   /** Wet or icy road under the player's car, 1 = dry. */
   gripScale?: number;
@@ -410,6 +412,12 @@ export interface SimEvent {
     | 'dry_fire'
     | 'ricochet'
     | 'explosion'
+    | 'crash'
+    | 'scrape'
+    | 'part_loose'
+    | 'part_off'
+    | 'glass'
+    | 'tyre'
     | 'war'
     | 'turf_won'
     | 'tag'
@@ -421,6 +429,10 @@ export interface SimEvent {
   /** Blasts: how large they look, 1 is a car, and the paint of the car that blew up. */
   size?: number;
   paint?: number;
+  /** Crashes: depth of the dent in metres, 1 minor to 4 extreme, and the part or pane that broke. */
+  depth?: number;
+  grade?: 0 | 1 | 2 | 3 | 4;
+  part?: number;
   /** Bullets: what was struck, which way its surface faces, and on which car it is. */
   surface?: import('./surfaces').Surface;
   nx?: number;

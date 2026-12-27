@@ -1,5 +1,10 @@
 import { gearAt } from './drivetrain';
-import { cabOf, onCar, placesOf } from './bodywork';
+import { obstacleIndex, outlineOf, push, pushed } from './obstacles';
+import { carContact, landing, poleContact, roofContact, spring, trainContact, wallContact } from './damage/contact';
+import { stepLoose, type Loose } from './damage/loose';
+import { handicapOf, restore } from './damage/state';
+import { stepDamage } from './damage/wear';
+import { cabOf, fromCar, onCar, placesOf } from './bodywork';
 import { BAIL_SPEED, heldByPlayer, startEntering, startLeaving, stepBoarding } from './boarding';
 import { placeAt } from './landmarks';
 import { armed } from './arsenal';
@@ -145,6 +150,8 @@ export interface WorldSimState {
     remainingSec: number;
   } | null;
   vehicles: VehicleState[];
+  /** Parts that have come off vehicles and lie or fly around. */
+  loose: Loose[];
   npcs: NpcState[];
   activeDialogue: ActiveNpcDialogue | null;
   player: PlayerFootState;
@@ -158,21 +165,47 @@ export interface WorldSimState {
 // A long bus needs contact along the chassis, including both overhangs.
 const busRadius = 1.39;
 const spine = VEHICLE_SPECS.city_bus.length * 0.5 - busRadius;
-const probes = [-spine, -spine * 0.5, 0, spine * 0.5, spine];
 // Cars use the same capsule as the bus: a circle sized to the width, swept from
 // bumper to bumper. A single circle let the hood sink 85 cm into every wall.
 const carRadius = (v: VehicleState) => vehicleSpec(v).width * 0.5 + 0.06;
 const carSpine = (v: VehicleState) => Math.max(0, vehicleSpec(v).length * 0.5 - carRadius(v));
-function nearestBody(v: VehicleState, p: { x: number; z: number }) {
-  const extent = v.patrol?.block
-    ? vehicleSpec(v).length / 2 - 1
-    : v.specId === 'city_bus'
-      ? spine
-      : carSpine(v);
+/** The capsule as it is now: ends of the spine, radius, and how far it lies left of the middle. */
+interface Hull {
+  rear: number;
+  front: number;
+  radius: number;
+  side: number;
+}
+function hullShape(v: VehicleState, out: Hull, block = false): Hull {
+  const bus = v.specId === 'city_bus';
+  out.radius = block ? 1.13 : bus ? busRadius : carRadius(v);
+  out.front = block ? vehicleSpec(v).length / 2 - 1 : bus ? spine : carSpine(v);
+  out.rear = -out.front;
+  out.side = 0;
+  const o = v.damage?.outline;
+  if (o) {
+    // A crushed body is shorter and narrower than a new one.
+    const thin = Math.min(out.radius * 0.35, (o.left + o.right) / 2);
+    out.radius -= thin;
+    out.side = (o.right - o.left) / 2;
+    out.front = Math.max(0, out.front + thin - o.front);
+    out.rear = Math.min(0, out.rear - thin + o.rear);
+  }
+  return out;
+}
+const hullA: Hull = { rear: 0, front: 0, radius: 0, side: 0 },
+  hullB: Hull = { ...hullA },
+  spotA = { x: 0, z: 0 },
+  spotB = { x: 0, z: 0 };
+function nearestBody(v: VehicleState, h: Hull, px: number, pz: number, out: { x: number; z: number }) {
   const s = Math.sin(v.yaw),
-    c = Math.cos(v.yaw);
-  const offset = clamp((p.x - v.x) * s + (p.z - v.z) * c, -extent, extent);
-  return { x: v.x + offset * s, z: v.z + offset * c };
+    c = Math.cos(v.yaw),
+    x = v.x + h.side * c,
+    z = v.z - h.side * s,
+    offset = clamp((px - x) * s + (pz - z) * c, h.rear, h.front);
+  out.x = x + offset * s;
+  out.z = z + offset * c;
+  return out;
 }
 // The HUD and F must agree. A nearby parked car behind glass or a wall
 // cannot be entered and must not steal a punch input.
@@ -181,7 +214,7 @@ function accessibleCar(sim: WorldSimState) {
   let range = 4.8;
   for (const v of sim.vehicles) {
     if (v.hp <= 0 || v.aiRole === 'target') continue;
-    const point = nearestBody(v, sim.player);
+    const point = nearestBody(v, hullShape(v, hullA, !!v.patrol?.block), sim.player.x, sim.player.z, spotA);
     const d = Math.hypot(point.x - sim.player.x, point.z - sim.player.z);
     if (d < range && clearReach(sim, sim.player, point, 0.1, v.id)) {
       best = v;
@@ -354,6 +387,7 @@ export function createInitialSimState(startPhase: GamePhase = 'title'): WorldSim
     respawnBanner: null,
     stuntBanner: null,
     vehicles,
+    loose: [],
     npcs: createInitialNpcs(),
     activeDialogue: null,
     player: {
@@ -865,7 +899,18 @@ export function stepVehicleKinematics(
   nitroBoost = false
 ): void {
   const spec = vehicleSpec(v);
-  const power = 1 + (v.tune?.engine ?? 0) * 0.11;
+  // What earlier crashes have left of engine, steering and tyres. A sound car loses nothing here.
+  const hurt = handicapOf(v);
+  const power = (1 + (v.tune?.engine ?? 0) * 0.11) * hurt.power;
+  if (v.damage) {
+    if (v.damage.dead) {
+      // It still rolls, and the brakes still work.
+      nitroBoost = false;
+      const rolling = v.vx * Math.sin(v.yaw) + v.vz * Math.cos(v.yaw);
+      if (throttleInput > 0 ? rolling > -1 : rolling < 1) throttleInput = 0;
+    }
+    steerInput = clamp(steerInput * hurt.steer + hurt.pull * Math.min(1, Math.hypot(v.vx, v.vz) / 9), -1, 1);
+  }
 
   // Forward unit vector in XZ plane: yaw=0 -> (0, 1), yaw=PI/2 -> (1, 0)
   const fx = Math.sin(v.yaw);
@@ -896,7 +941,7 @@ export function stepVehicleKinematics(
   }
 
   // Longitudinal engine / brake forces
-  const effectiveMaxSpeed = spec.maxSpeed * (isBoosting ? 1.24 : 1) * (1 + (power - 1) * 0.55);
+  const effectiveMaxSpeed = spec.maxSpeed * (isBoosting ? 1.24 : 1) * (1 + ((v.tune?.engine ?? 0) * 0.11) * 0.55) * hurt.top;
   let longAccel = 0;
   if (handbrake) {
     // Handbrake locks rear wheels moderately while allowing drift rotation
@@ -926,6 +971,8 @@ export function stepVehicleKinematics(
   // Quadratic aerodynamic drag
   const aeroDrag = -0.0085 * forwardSpeed * absForward;
   forwardSpeed += (longAccel + aeroDrag) * dt;
+  // A flat tyre or a wheel that drags along slows the car down.
+  if (hurt.drag) forwardSpeed -= clamp(forwardSpeed, -hurt.drag * dt, hurt.drag * dt);
   forwardSpeed = clamp(forwardSpeed, -spec.reverseSpeed, effectiveMaxSpeed);
 
   // Speed-sensitive steering authority + handbrake oversteer boost
@@ -941,7 +988,7 @@ export function stepVehicleKinematics(
   // Lateral tire friction (grip vs drift slip)
   const isSliding = handbrake || Math.abs(lateralSpeed) > 4.2;
   const activeGrip = handbrake ? spec.driftGrip * 0.75 : isSliding ? spec.driftGrip : spec.grip;
-  lateralSpeed *= Math.exp(-activeGrip * (v.gripScale ?? 1) ** 2 * dt);
+  lateralSpeed *= Math.exp(-activeGrip * (v.gripScale ?? 1) ** 2 * hurt.grip * dt);
 
   const absLat = Math.abs(lateralSpeed);
   v.isDrifting = absForward > 7.5 && (handbrake || absLat > 3.6);
@@ -1059,10 +1106,8 @@ function resolveRiverCollision(
   vx: number,
   vz: number,
   margin: number
-): { x: number; z: number; vx: number; vz: number; hitSpeed: number } {
-  if (!isPointInTalasRiver(x, z, margin)) {
-    return { x, z, vx, vz, hitSpeed: 0 };
-  }
+): { x: number; z: number; vx: number; vz: number; hitSpeed: number } | null {
+  if (!isPointInTalasRiver(x, z, margin)) return null;
   const cx = getTalasRiverCenterX(z);
   const nx = x < cx ? -1 : 1;
   const outX = cx + nx * (TALAS_RIVER_HALF_WIDTH + margin);
@@ -1135,6 +1180,55 @@ function stepAiInputs(
   const throttle = currentSpeed < desiredSpeed * cornerSlowdown ? 0.78 : -0.1;
 
   return { throttle, steer, handbrake: false };
+}
+
+/** The stone bank of the Talas, as high as a bumper. */
+const BANK = { height: 0.75 };
+/** What the player notices of a collision with something that stands still: health, a jolt, a sound. */
+function bump(sim: WorldSimState, v: VehicleState, hitSpeed: number) {
+  if (!v.occupiedByPlayer || hitSpeed <= 4.5) return;
+  const dmg = Math.round((hitSpeed - 4.0) * 1.4);
+  if (dmg <= 0) return;
+  v.hp = Math.max(0, v.hp - dmg);
+  v.flashTimer = 0.08;
+  sim.cameraTrauma = Math.min(1, sim.cameraTrauma + clamp(hitSpeed / 26, 0.2, 0.7));
+  if (hitSpeed > 12) {
+    sim.hitstopTimer = 0.04;
+    sim.events.push({ type: 'collision_heavy', x: v.x, z: v.z, intensity: hitSpeed });
+  } else sim.events.push({ type: 'collision_light', x: v.x, z: v.z, intensity: hitSpeed });
+}
+/** Two vehicles at different heights. Returns true when they do not touch at their sides. */
+function overhead(sim: WorldSimState, a: VehicleState, b: VehicleState) {
+  const [upper, lower] = a.y > b.y ? [a, b] : [b, a],
+    roof = lower.y + vehicleSpec(lower).height;
+  if (upper.y > roof + 0.05) return true;
+  if (upper.y < roof - 0.55 || upper.vy > 0.5) return false;
+  const d = fromCar(lower, upper),
+    s = vehicleSpec(lower);
+  if (Math.abs(d.x) > s.width * 0.75 || Math.abs(d.z) > s.length * 0.62) return true;
+  const fall = lower.vy - upper.vy;
+  if (fall > 1) roofContact(sim, upper, lower, fall);
+  // It bounces off and slides down to the side it leans to.
+  upper.y = roof;
+  upper.vy = Math.max(1.6, fall * 0.24);
+  const side = d.x < 0 ? -1 : 1;
+  upper.vx += Math.cos(lower.yaw) * side * 1.6;
+  upper.vz -= Math.sin(lower.yaw) * side * 1.6;
+  if (upper.occupiedByPlayer || lower.occupiedByPlayer) bump(sim, upper.occupiedByPlayer ? upper : lower, fall);
+  return true;
+}
+/** Nothing runs any more. The driver of a car in traffic gets out and leaves it where it is. */
+function strand(sim: WorldSimState, v: VehicleState, dt: number) {
+  if (Math.hypot(v.vx, v.vz) > 1.2) return;
+  if (v.aiRole === 'traffic') {
+    v.aiRole = 'none';
+    v.driver = undefined;
+    if (Math.hypot(v.x - sim.player.x, v.z - sim.player.z) < 70) chaseOut(sim, v, -1);
+  } else if (v.patrol && !v.patrol.parked) {
+    // The crew waits for the player to come close, then counts as parked.
+    v.patrol.stalled = (v.patrol.stalled ?? 0) + dt;
+    if (v.patrol.stalled > 4) v.patrol.parked = true;
+  }
 }
 
 export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: number): void {
@@ -1239,7 +1333,9 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
     }
   }
 
-  const trainAt = trainDistance(sim.elapsedTime);
+  const trainAt = trainDistance(sim.elapsedTime),
+    trainSpeed = dt > 0 ? (trainAt - trainDistance(sim.elapsedTime - dt)) / dt : 0,
+    obstacles = obstacleIndex(sim.aabbs);
   // Step all vehicles
   for (const v of sim.vehicles) {
     if (v.occupiedByPlayer) {
@@ -1248,6 +1344,9 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
       stepVehicleKinematics(v, throttle, steer, input.handbrake, dt, input.sprint);
     } else if (heldByPlayer(sim, v)) {
       stepVehicleKinematics(v, 0, 0, true, dt, false);
+    } else if (v.aiRole !== 'none' && v.hp > 0 && v.damage?.dead) {
+      stepVehicleKinematics(v, 0, 0, Math.hypot(v.vx, v.vz) < 2, dt, false);
+      strand(sim, v, dt);
     } else if (v.aiRole !== 'none' && v.hp > 0) {
       const ai =
         v.aiRole === 'police'
@@ -1300,6 +1399,7 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
         v.airTime += dt;
       }
       if (v.y <= 0) {
+        landing(v, -v.vy);
         v.y = 0;
         v.vy = 0;
         if (v.occupiedByPlayer && v.airTime >= 0.55) {
@@ -1322,12 +1422,14 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
       v.vy = 0;
     }
 
-    const isBus = v.specId === 'city_bus';
-    const radius = isBus ? busRadius : carRadius(v);
-    const reach = isBus ? 0 : carSpine(v);
-    for (const offset of isBus ? probes : [-reach, 0, reach]) {
-      const dx = offset ? Math.sin(v.yaw) * offset : 0,
-        dz = offset ? Math.cos(v.yaw) * offset : 0;
+    const isBus = v.specId === 'city_bus',
+      { radius, front, rear, side: aside } = hullShape(v, hullA),
+      spots = isBus ? 5 : 3;
+    for (let i = 0; i < spots; i++) {
+      const middle = i === (spots - 1) / 2,
+        offset = middle ? 0 : rear + ((front - rear) * i) / (spots - 1);
+      const dx = Math.sin(v.yaw) * offset + Math.cos(v.yaw) * aside,
+        dz = Math.cos(v.yaw) * offset - Math.sin(v.yaw) * aside;
       v.x += dx;
       v.z += dz;
       // Play bounds clamp
@@ -1347,45 +1449,73 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
       }
 
       // Resolve building & river collisions
-      separateExpress(v, radius, trainAt);
-      for (const box of collisionIndex(sim.aabbs).at(v.x, v.z)) {
-        if (v.y > box.height + 0.5) continue; // Jump cleanly over low barriers
-        const res = resolveCircleAABBCollision(v.x, v.z, v.vx, v.vz, radius, box);
-        if (res.x !== v.x || res.z !== v.z) {
-          // A glancing bumper turns the car along the wall instead of pinning it.
-          if (offset && !isBus) {
-            const side = (res.x - v.x) * Math.cos(v.yaw) - (res.z - v.z) * Math.sin(v.yaw);
-            v.yaw = normalizeAngle(v.yaw + clamp((side / offset) * 0.55, -0.05, 0.05));
-          }
-          v.x = res.x;
-          v.z = res.z;
-          v.vx = res.vx;
-          v.vz = res.vz;
-          if (v.occupiedByPlayer && res.hitSpeed > 4.5) {
-            const dmg = Math.round((res.hitSpeed - 4.0) * 1.4);
-            if (dmg > 0) {
-              v.hp = Math.max(0, v.hp - dmg);
-              v.flashTimer = 0.08;
-              sim.cameraTrauma = Math.min(1, sim.cameraTrauma + clamp(res.hitSpeed / 26, 0.2, 0.7));
-              if (res.hitSpeed > 12) {
-                sim.hitstopTimer = 0.04;
-                sim.events.push({ type: 'collision_heavy', x: v.x, z: v.z, intensity: res.hitSpeed });
-              } else {
-                sim.events.push({ type: 'collision_light', x: v.x, z: v.z, intensity: res.hitSpeed });
-              }
-            }
-          }
+      const hitByTrain = separateExpress(v, radius, trainAt);
+      if (hitByTrain) {
+        v.x -= dx;
+        v.z -= dz;
+        trainContact(sim, v, hitByTrain, trainSpeed, dt);
+        v.x += dx;
+        v.z += dz;
+      }
+      for (const q of obstacles.at(v.x, v.z)) {
+        if (v.y > q.box.height + 0.5) continue; // Jump cleanly over low barriers
+        if (q.pole) {
+          // Only once per vehicle, from its middle.
+          if (!middle || Math.abs(q.x - v.x) > 8 || Math.abs(q.z - v.z) > 8) continue;
+          v.x -= dx;
+          v.z -= dz;
+          const blow = poleContact(sim, v, q.box, q.pole, dt);
+          v.x += dx;
+          v.z += dz;
+          if (blow > 0) bump(sim, v, blow);
+          continue;
+        }
+        if (!push(q, v.x, v.z, radius)) continue;
+        const { x, z, nx, nz } = pushed,
+          vn = v.vx * nx + v.vz * nz;
+        // The solver works on circles along the spine. The blow belongs to the middle of the car.
+        v.x -= dx;
+        v.z -= dz;
+        const blow = wallContact(sim, v, q.box, outlineOf(q), x - nx * radius, z - nz * radius, nx, nz, Math.max(0, -vn), v.vx * nz - v.vz * nx, dt);
+        v.x += dx;
+        v.z += dz;
+        // A glancing bumper turns the car along the wall instead of pinning it.
+        if (offset && !isBus) {
+          const side = (x - v.x) * Math.cos(v.yaw) - (z - v.z) * Math.sin(v.yaw);
+          v.yaw = normalizeAngle(v.yaw + clamp((side / offset) * 0.55, -0.05, 0.05));
+        }
+        // Metal that folds up lets the car come closer, and takes the bounce out of it.
+        const give = blow?.give ?? 0;
+        v.x = x - nx * give;
+        v.z = z - nz * give;
+        if (vn < 0) {
+          const back = (1 + 0.28 * spring(blow)) * vn;
+          v.vx -= back * nx;
+          v.vz -= back * nz;
+          bump(sim, v, -vn);
         }
       }
 
       if (v.y <= 1.2) {
         const riverRes = resolveRiverCollision(v.x, v.z, v.vx, v.vz, radius);
-        v.x = riverRes.x;
-        v.z = riverRes.z;
-        v.vx = riverRes.vx;
-        v.vz = riverRes.vz;
-        if (v.occupiedByPlayer && riverRes.hitSpeed > 6) {
-          sim.events.push({ type: 'collision_light', x: v.x, z: v.z, intensity: riverRes.hitSpeed });
+        if (riverRes) {
+          const nx = Math.sign(riverRes.x - v.x) || 1,
+            edge = riverRes.x - nx * radius;
+          v.x -= dx;
+          v.z -= dz;
+          const shore = [
+            { x: edge, z: v.z - 9 },
+            { x: edge, z: v.z + 9 },
+            { x: edge - nx, z: v.z },
+          ];
+          const blow = wallContact(sim, v, BANK, shore, edge, v.z, nx, 0, riverRes.hitSpeed, -v.vz * nx, dt);
+          v.z += dz;
+          v.x = riverRes.x - nx * (blow?.give ?? 0);
+          v.vx = riverRes.vx;
+          v.vz = riverRes.vz;
+          if (v.occupiedByPlayer && riverRes.hitSpeed > 6) {
+            sim.events.push({ type: 'collision_light', x: v.x, z: v.z, intensity: riverRes.hitSpeed });
+          }
         }
       }
       v.x -= dx;
@@ -1399,11 +1529,14 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
       const a = sim.vehicles[i];
       const b = sim.vehicles[j];
       if (Math.abs(b.x - a.x) > 11 || Math.abs(b.z - a.z) > 11) continue;
-      const ra = a.patrol?.block ? 1.13 : a.specId === 'city_bus' ? busRadius : carRadius(a);
-      const rb = b.patrol?.block ? 1.13 : b.specId === 'city_bus' ? busRadius : carRadius(b);
-      const minDist = ra + rb;
-      const p = nearestBody(a, b);
-      const q = nearestBody(b, p);
+      // One of them is in the air: it flies over the other, or comes down on its roof.
+      if (Math.abs(a.y - b.y) > 0.75 && overhead(sim, a, b)) continue;
+      const ha = hullShape(a, hullA, !!a.patrol?.block),
+        hb = hullShape(b, hullB, !!b.patrol?.block),
+        ra = ha.radius,
+        minDist = ra + hb.radius;
+      const p = nearestBody(a, ha, b.x, b.z, spotA);
+      const q = nearestBody(b, hb, p.x, p.z, spotB);
       const dx = q.x - p.x;
       const dz = q.z - p.z;
       const distSq = dx * dx + dz * dz;
@@ -1427,7 +1560,8 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
 
         if (velAlongNormal < 0) {
           const playerClosingSpeed = a.occupiedByPlayer ? a.vx * nx + a.vz * nz : -(b.vx * nx + b.vz * nz);
-          const restitution = 0.45;
+          // The usual bounce, as long as the metal holds.
+          const restitution = 0.45 * carContact(sim, a, b, p.x + nx * ra, p.z + nz * ra, nx, nz, -velAlongNormal, rvx * nz - rvz * nx, dt);
           const jImp = -(1 + restitution) * velAlongNormal * invTotal;
           a.vx -= jImp * mb * nx;
           a.vz -= jImp * mb * nz;
@@ -1486,6 +1620,9 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
       }
     }
   }
+
+  stepDamage(sim, dt);
+  stepLoose(sim, dt);
 
   // Vehicle-to-NPC collision detection (launches hit pedestrians airborne & awards Wanted Heat)
   for (const v of sim.vehicles) {
@@ -1610,6 +1747,7 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
           dist <= pns.radius &&
           vSpeed < 9.0 &&
           (drivenCar.hp < drivenCar.maxHp ||
+            !!drivenCar.damage?.version ||
             sim.wantedLevel > 0 ||
             drivenCar.nitro < 95 ||
             Boolean(input.talkJustPressed))
@@ -1620,6 +1758,7 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
           sim.resprayIndex += 1;
           drivenCar.customColor = color.hex;
           drivenCar.hp = drivenCar.maxHp;
+          restore(drivenCar);
           drivenCar.nitro = 100;
           drivenCar.flashTimer = 0.2;
           const oldHeat = sim.wantedHeat;
@@ -2265,9 +2404,7 @@ function leaveCar(sim: WorldSimState, car: VehicleState, input: InputState) {
     p.x = res.x;
     p.z = res.z;
   }
-  const bank = resolveRiverCollision(p.x, p.z, 0, 0, 0.5);
-  p.x = bank.x;
-  p.z = bank.z;
+  p.x = resolveRiverCollision(p.x, p.z, 0, 0, 0.5)?.x ?? p.x;
   p.yaw = car.yaw;
   p.vx = p.vy = p.vz = 0;
   p.isGrounded = true;

@@ -44,7 +44,6 @@ export function crewState() {
     payIn: 60,
   };
 }
-export type CrewWorld = ReturnType<typeof crewState>;
 const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
 const isMember = (n: NpcState): n is NpcState & { gang: Member } => !!n.gang;
 const names: Record<CrewId, string[]> = {

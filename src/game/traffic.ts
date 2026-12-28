@@ -8,7 +8,6 @@ import { roadsByCell } from './tarazMapData';
 import { vehicleSpec } from './response';
 import { clearReach } from './combat';
 
-type Point = { x: number; z: number };
 export interface AmbientRoute {
   from: RoadNode;
   to: RoadNode;

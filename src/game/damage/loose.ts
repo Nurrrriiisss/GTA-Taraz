@@ -201,9 +201,7 @@ function touchGround(o: Loose, first: boolean, look: boolean) {
     if (low < 0) continue;
     // From the side of a kerb it may only be lifted a little.
     deep = Math.max(deep, Math.min(low, 0.12));
-    const cx = o.vx + o.wy * rz - o.wz * ry,
-      cy = o.vy + o.wz * rx - o.wx * rz,
-      cz = o.vz + o.wx * ry - o.wy * rx;
+    const cy = o.vy + o.wz * rx - o.wx * rz;
     if (cy >= 0) continue;
     if (first) o.knock = Math.max(o.knock, -cy);
     ease(o, -rz, 0, rx, _f);

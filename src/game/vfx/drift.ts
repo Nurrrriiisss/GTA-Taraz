@@ -11,8 +11,6 @@ export const travel = (from: number, speed: number, drag: number, air: number, t
 /** Speed along one axis. */
 export const speedAt = (speed: number, drag: number, air: number, t: number) =>
   air + (speed - air) * Math.exp(-drag * t);
-/** Speed at which weight and drag are in balance: `air` for things that fall. */
-export const sinking = (gravity: number, drag: number) => -gravity / Math.max(0.05, drag);
 
 /** When something thrown at `speed` upwards comes down to `floor`, or Infinity. */
 export function landing(y: number, speed: number, drag: number, air: number, floor: number) {

@@ -1,9 +1,8 @@
-import { airUniforms, BULBS } from '../render/atmosphere';
+import { BULBS } from '../render/atmosphere';
 
 // Light on smoke, dust and spray. A billow is one flat card, but the films know for every pixel from
 // which side it is lit. So the light that arrives is split into three parts, once per corner of the
 // card: what falls on all of it, what comes from the right and what comes from above.
-export const LIGHT_UNIFORMS = airUniforms;
 export const LIGHT_GLSL = /* glsl */ `
 uniform vec4 uAir;uniform vec3 uLampColor;uniform vec4 uLandRect;uniform sampler2D uLand;
 uniform vec3 uSun;uniform vec3 uSunColor;uniform vec3 uSkyColor;uniform sampler2D uCloudMap;uniform vec3 uCloudRect;

@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { filmId, FILMS_GLSL, STRIPS, type Film } from './atlas';
+import { filmId, FILMS_GLSL, type Film } from './atlas';
 import { DRIFT_GLSL, travel } from './drift';
 import { FIRE_GLSL, LIGHT_GLSL } from './light';
 import { cards, type Eye, Order, Pool } from './pool';
@@ -387,5 +387,3 @@ export class Billows {
     this.shade.material.dispose();
   }
 }
-/** How many frames a film has. Used by tests. */
-export const framesOf = (f: Film) => STRIPS[f][0].frames;

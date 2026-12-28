@@ -5,7 +5,7 @@ import type { AABB, VehicleState } from '../types';
 import type { WorldSimState } from '../vehiclePhysics';
 import { anatomyOf, WHEELS } from './anatomy';
 import { damageOf } from './state';
-import { cornersOf, hullOf, metalOf, poleOf, reachAhead, roundOf, scrape, strike, yieldAt, type Contact, type Report } from './crash';
+import { hullOf, metalOf, poleOf, reachAhead, roundOf, scrape, strike, yieldAt, type Contact, type Report } from './crash';
 
 // Turns the contacts that the physics in vehiclePhysics.ts finds into blows for the bodywork.
 

@@ -1,13 +1,5 @@
 // The art direction in numbers. Every light, sky and grade value of the city comes from here.
 // Lit faces lean to steppe gold, shaded faces lean to night indigo. Nothing falls to pure black.
-export const PALETTE = {
-  gold: 0xf2b04a,
-  terracotta: 0xc4532d,
-  turquoise: 0x1fa6a8,
-  indigo: 0x1b2140,
-  limestone: 0xe9dcc3,
-} as const;
-
 type Rgb = [number, number, number];
 export interface Look {
   zenith: Rgb;

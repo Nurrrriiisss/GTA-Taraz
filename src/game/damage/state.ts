@@ -180,15 +180,3 @@ export function stanceOf(v: VehicleState, out: { drop: number; roll: number; pit
   out.pitch = (low[0] + low[2] - low[1] - low[3]) / 4 / axle;
   return out;
 }
-/** What the driver would call it. For the HUD. */
-export function conditionOf(d: Damage | undefined) {
-  if (!d) return null;
-  return {
-    engine: d.dead ? 0 : d.engine,
-    coolant: d.coolant,
-    hot: d.heat > 0.7,
-    steering: d.steering,
-    tyres: d.corners.map((c) => (c.off ? -1 : c.air)),
-  };
-}
-export const partGone = (v: VehicleState, name: keyof typeof PART) => gone(v.damage, PART[name]);

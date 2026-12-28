@@ -138,55 +138,6 @@ function createBuildingVenueAddons(
   return [signMesh, canopy];
 }
 
-export function buildTarazBuilding(
-  spec: BuildingBlockSpec,
-  textures: ProceduralTextureSet,
-  castShadows: boolean
-): THREE.Group {
-  const group = new THREE.Group();
-  group.position.set(spec.x, 0, spec.z);
-
-  const cache = getBuildingSharedCache(textures);
-  const bodyMat = getBuildingBodyMat(cache, spec, textures);
-  const baseMat = cache.baseMat;
-  const accentMat = getBuildingAccentMat(cache, spec.accentColor);
-
-  const baseH = 2.6;
-  const base = new THREE.Mesh(new THREE.BoxGeometry(spec.w + 0.6, baseH, spec.d + 0.6), baseMat);
-  base.position.y = baseH / 2;
-  base.receiveShadow = castShadows;
-  group.add(base);
-
-  const upperH = Math.max(4, spec.h - baseH);
-  const upper = new THREE.Mesh(createArchitecturalBoxGeometry(spec.w, upperH, spec.d, 12), bodyMat);
-  upper.position.y = baseH + upperH / 2;
-  upper.castShadow = castShadows;
-  upper.receiveShadow = castShadows;
-  group.add(upper);
-
-  const cornice = new THREE.Mesh(new THREE.BoxGeometry(spec.w + 0.9, 0.65, spec.d + 0.9), accentMat);
-  cornice.position.y = spec.h + 0.2;
-  group.add(cornice);
-
-  if (spec.style === 'shop_row') {
-    const awning = new THREE.Mesh(new THREE.BoxGeometry(spec.w * 0.84, 1.35, spec.d * 0.72), accentMat);
-    awning.position.y = spec.h + 1.0;
-    group.add(awning);
-  } else {
-    const penthouse = new THREE.Mesh(new THREE.BoxGeometry(spec.w * 0.34, 1.7, spec.d * 0.34), baseMat);
-    penthouse.position.set(spec.w * 0.14, spec.h + 1.05, -spec.d * 0.12);
-    group.add(penthouse);
-  }
-
-  for (const addon of createBuildingVenueAddons(spec, accentMat)) {
-    addon.position.x -= spec.x;
-    addon.position.z -= spec.z;
-    group.add(addon);
-  }
-
-  return group;
-}
-
 /**
  * Batches all static TARAZ_BUILDINGS into merged per-material meshes so the entire city
  * renders in ~15 draw calls instead of 300+ individual building meshes.
@@ -307,28 +258,6 @@ export function buildMergedTarazBuildings(
   }
 
   return root;
-}
-
-/**
- * Street seating
- */
-export function buildParkBench(castShadows: boolean): THREE.Group {
-  const group = new THREE.Group();
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x925427, roughness: 0.78 });
-  const ironMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 });
-
-  const seat = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.1, 0.62), woodMat);
-  seat.position.set(0, 0.46, 0);
-  seat.castShadow = castShadows;
-  const back = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.45, 0.09), woodMat);
-  back.position.set(0, 0.75, -0.26);
-  back.rotation.x = -0.14;
-  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.46, 0.56), ironMat);
-  legL.position.set(-0.92, 0.23, 0);
-  const legR = legL.clone();
-  legR.position.x = 0.92;
-  group.add(seat, back, legL, legR);
-  return group;
 }
 
 /**

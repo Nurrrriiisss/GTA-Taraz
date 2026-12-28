@@ -274,7 +274,6 @@ export class Stage {
   }
   draw(shot: Shot) {
     const { camera, focus } = shot,
-      r = this.renderer,
       tier = this.tier,
       u = airUniforms,
       storm = this.storm;

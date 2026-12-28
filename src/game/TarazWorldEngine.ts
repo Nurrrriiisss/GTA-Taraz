@@ -1,5 +1,5 @@
 import { fromCar } from './bodywork';
-import { vehicleSpec, type Division } from './response';
+import { type Division } from './response';
 import { currentRoom } from './interiors';
 import { clearReach, cycleStyle, residentOutfits } from './combat';
 import { collisionIndex } from './spatial';
@@ -23,7 +23,7 @@ import { buildCity } from './cityScene';
 import * as THREE from 'three';
 import { sortShadows } from './render/depth';
 import { beacon } from './render/effects';
-import { fuse, sleepWhenHidden } from './render/fuse';
+import { sleepWhenHidden } from './render/fuse';
 import { Governor } from './render/governor';
 import { Meadow } from './render/greenery';
 import { estimate, GpuClock, Overlay, type Reading } from './render/overlay';
@@ -58,33 +58,13 @@ import {
   buildPlayerCharacterMesh,
   shapeBody,
   type CharacterVisualRig,
-  type VehicleVisualRig,
 } from './models';
 import {
-  VEHICLE_SPECS,
-  SAFEHOUSE_POS,
-  TALAS_RIVER_BRIDGES,
-  TALAS_RIVER_HALF_WIDTH,
-  TALAS_RIVER_POINTS,
-  TARAZ_BENCHES,
-  TARAZ_BUILDINGS,
   CITY_GUIDE,
   TARAZ_COLLECTIBLES,
-  TARAZ_COURTYARDS,
   TARAZ_MISSIONS,
-  TARAZ_PAYNSPRAYS,
-  TARAZ_PICKUPS,
-  TARAZ_RAILWAY_PATH,
-  TARAZ_ROADS,
-  roadsByCell,
   TARAZ_STATION_YAW,
   stationPoint,
-  TARAZ_STREETLIGHTS,
-  TARAZ_STREET_RACE_START,
-  TARAZ_STUNT_RAMPS,
-  TARAZ_TREES,
-  TARAZ_URBAN_PROPS,
-  ABAI_ROUNDABOUT,
 } from './tarazMapData';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { stepNpcs } from './tarazNpcs';
@@ -110,26 +90,9 @@ const TITLE_LENS = { focus: 10.4, blur: 0.55 };
 const TRAIN_REST_X = -4;
 const TRAIN_REST_Z = 549;
 
-function distPointToSegment2D(
-  px: number,
-  pz: number,
-  x1: number,
-  z1: number,
-  x2: number,
-  z2: number
-): number {
-  const dx = x2 - x1;
-  const dz = z2 - z1;
-  const len2 = dx * dx + dz * dz;
-  if (len2 < 1e-5) return Math.hypot(px - x1, pz - z1);
-  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (pz - z1) * dz) / len2));
-  return Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz));
-}
-
 // Module-scope scratch math helpers (zero GC inside render loop)
 const _vecA = new THREE.Vector3();
 const _way = new THREE.Vector3();
-const _tmpColor = new THREE.Color();
 
 /** Enough of an officer to sew the uniform. */
 const officer = (division: Division) => ({ appearance: 'officer' as const, officer: { division } as NpcState['officer'] });
@@ -213,7 +176,6 @@ export class TarazWorldEngine {
   private activeCheckpointRing: THREE.Group;
   private customWaypointRing: THREE.Group;
   private sideJobBeacon: THREE.Group;
-  private blocks: THREE.InstancedMesh[] = [];
   private wake = talasWake();
   private focus = new THREE.Vector3();
   /** Resolves with the first finished picture. */

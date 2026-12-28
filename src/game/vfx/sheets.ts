@@ -21,6 +21,14 @@ const load = async (src: string) => {
   return map;
 };
 
+// Upper half cover, lower half heat. The side light is half as large, in one row above the marks.
+const FILMS = `uniform sampler2D a,b;
+void main(){
+  vec2 half_=vec2(v.x*.5,v.y*.5);
+  gl_FragColor=vec4(texture2D(a,vec2(v.x,v.y*.5)).r,texture2D(a,vec2(v.x,v.y*.5+.5)).r,texture2D(b,half_).r,texture2D(b,half_+vec2(.5,0.)).r);
+}`,
+  MARKS = `uniform sampler2D b;void main(){vec2 p=vec2(v.x*.4,.5+v.y*.5);gl_FragColor=vec4(texture2D(b,p).r,texture2D(b,p+vec2(.4,0.)).r,0.,1.);}`;
+
 export class Sheets {
   /** R cover, G heat, B light from the right, A light from above. Row 0 is the top. */
   readonly films = { value: null as T.Texture | null };
@@ -29,8 +37,20 @@ export class Sheets {
   private kept: T.WebGLRenderTarget[] = [];
   private sources: [T.Texture, T.Texture] | null = null;
   private scale = 1;
+  private a = { value: null as T.Texture | null };
+  private b = { value: null as T.Texture | null };
+  private quads: [T.Mesh, T.Mesh];
+  private camera = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   constructor(private renderer: T.WebGLRenderer) {
     renderer.domElement.addEventListener('webglcontextrestored', this.again);
+    this.quads = [this.quad(FILMS), this.quad(MARKS)];
+    // The compilers work while the pictures are being unpacked.
+    const target = new T.WebGLRenderTarget(4, 4),
+      back = renderer.getRenderTarget();
+    renderer.setRenderTarget(target);
+    for (const q of this.quads) renderer.compile(q, this.camera);
+    renderer.setRenderTarget(back);
+    target.dispose();
   }
   /** Unpack the pictures. Until then nothing is drawn. */
   async load(scale: number) {
@@ -53,32 +73,34 @@ export class Sheets {
   private pack() {
     if (!this.sources) return;
     this.free();
-    const [a, b] = this.sources;
-    this.films.value = this.paint(
-      SHEET.width * this.scale,
-      SHEET.height * this.scale,
-      { a: { value: a }, b: { value: b } },
-      // Upper half cover, lower half heat. The side light is half as large, in one row above the marks.
-      `uniform sampler2D a,b;
-      void main(){
-        vec2 half_=vec2(v.x*.5,v.y*.5);
-        gl_FragColor=vec4(texture2D(a,vec2(v.x,v.y*.5)).r,texture2D(a,vec2(v.x,v.y*.5+.5)).r,texture2D(b,half_).r,texture2D(b,half_+vec2(.5,0.)).r);
-      }`
-    );
+    [this.a.value, this.b.value] = this.sources;
+    this.films.value = this.paint(this.quads[0], SHEET.width * this.scale, SHEET.height * this.scale);
     const side = 1024 * Math.max(0.5, this.scale);
-    this.marks.value = this.paint(
-      side,
-      side,
-      { b: { value: b } },
-      `uniform sampler2D b;void main(){vec2 p=vec2(v.x*.4,.5+v.y*.5);gl_FragColor=vec4(texture2D(b,p).r,texture2D(b,p+vec2(.4,0.)).r,0.,1.);}`,
-      8
-    );
+    this.marks.value = this.paint(this.quads[1], side, side, 8);
     // The pictures stay in the memory of the browser, not on the graphics card.
     for (const s of this.sources) s.dispose();
   }
-  private paint(width: number, height: number, uniforms: Record<string, T.IUniform>, fragment: string, anisotropy = 1) {
+  private quad(fragment: string) {
+    const q = new T.Mesh(
+      new T.PlaneGeometry(2, 2),
+      new T.ShaderMaterial({
+        uniforms: { a: this.a, b: this.b },
+        vertexShader: PLAIN,
+        fragmentShader: 'varying vec2 v;' + fragment,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+        // The fourth channel is a number like the others, not a cover.
+        blending: T.NoBlending,
+      })
+    );
+    q.frustumCulled = false;
+    return q;
+  }
+  private paint(quad: T.Mesh, width: number, height: number, anisotropy = 1) {
     const most = this.renderer.capabilities.maxTextureSize,
-      shrink = Math.min(1, most / Math.max(width, height));
+      shrink = Math.min(1, most / Math.max(width, height)),
+      back = this.renderer.getRenderTarget();
     const target = new T.WebGLRenderTarget(Math.round(width * shrink), Math.round(height * shrink), {
       depthBuffer: false,
       generateMipmaps: true,
@@ -86,26 +108,9 @@ export class Sheets {
       magFilter: T.LinearFilter,
       anisotropy,
     });
-    const quad = new T.Mesh(
-        new T.PlaneGeometry(2, 2),
-        new T.ShaderMaterial({
-          uniforms,
-          vertexShader: PLAIN,
-          fragmentShader: 'varying vec2 v;' + fragment,
-          depthTest: false,
-          depthWrite: false,
-          toneMapped: false,
-          // The fourth channel is a number like the others, not a cover.
-          blending: T.NoBlending,
-        })
-      ),
-      back = this.renderer.getRenderTarget();
-    quad.frustumCulled = false;
     this.renderer.setRenderTarget(target);
-    this.renderer.render(quad, new T.OrthographicCamera(-1, 1, 1, -1, 0, 1));
+    this.renderer.render(quad, this.camera);
     this.renderer.setRenderTarget(back);
-    quad.geometry.dispose();
-    quad.material.dispose();
     this.kept.push(target);
     return target.texture;
   }
@@ -117,5 +122,9 @@ export class Sheets {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.again);
     this.free();
     for (const s of this.sources ?? []) s.dispose();
+    for (const q of this.quads) {
+      q.geometry.dispose();
+      (q.material as T.Material).dispose();
+    }
   }
 }

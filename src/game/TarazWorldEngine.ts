@@ -131,6 +131,8 @@ const _vecA = new THREE.Vector3();
 const _way = new THREE.Vector3();
 const _tmpColor = new THREE.Color();
 
+/** Enough of an officer to sew the uniform. */
+const officer = (division: Division) => ({ appearance: 'officer' as const, officer: { division } as NpcState['officer'] });
 const LEVEL_NAMES: Record<Level, string> = { low: 'LOW', medium: 'MEDIUM', high: 'HIGH', ultra: 'ULTRA' },
   SHUT = [0, 0] as const,
   /** Half the height of the normal picture, one metre away. */
@@ -563,10 +565,9 @@ export class TarazWorldEngine {
     this.fleet = new FleetView(this.textures.contactShadowMap, this.tier.cars, this.chores, WHEEL_TURNS);
     this.fleet.wrecked = (id) => !!this.sim.vehicles.find((v) => v.id === id)?.wreck;
     // Everybody who may come round a corner: passers-by, officers of every unit and the three crews.
-    const officer = (division: Division) => ({ appearance: 'officer' as const, officer: { division } as NpcState['officer'] });
     this.chores.add(
       this.cast.rehearse([
-        ...residentOutfits.map((appearance): [{ appearance: NpcState['appearance'] }, number] => [{ appearance }, 3]),
+        ...residentOutfits.map((appearance): [{ appearance: NpcState['appearance'] }, number] => [{ appearance }, 4]),
         [officer('patrol'), 2],
         [officer('tactical'), 2],
         [officer('interceptor'), 1],
@@ -662,14 +663,29 @@ export class TarazWorldEngine {
     const { vfx, camera } = this,
       way = camera.getWorldDirection(_vecA),
       ahead = 13 / Math.max(0.3, Math.hypot(way.x, way.z)),
+      x = camera.position.x + way.x * ahead,
+      z = camera.position.z + way.z * ahead,
       crashed: VehicleState[] = [];
     vfx.deaf = true;
-    for (const world of rehearsal(camera.position.x + way.x * ahead, camera.position.z + way.z * ahead)) {
+    for (const world of rehearsal(x, z)) {
       vfx.step(world, 1 / 60);
       vfx.show(camera);
       if (!crashed.length) crashed.push(world.vehicles[0]);
     }
+    // Nurislam and an armed officer stand beside it, for the shaders of figures and of their shadows.
+    for (const _ of this.cast.rehearse([[officer('patrol'), 1]]));
+    const extras = [this.playerRig, this.cast.understudy!].map((rig) => ({ rig, at: rig.root.position.clone(), seen: rig.root.visible }));
+    for (const { rig } of extras) {
+      rig.root.position.set(x, 0, z);
+      rig.root.visible = true;
+      if (rig.service) rig.service.gun.visible = true;
+    }
     this.drawScene();
+    for (const { rig, at, seen } of extras) {
+      rig.root.position.copy(at);
+      rig.root.visible = seen;
+      if (rig.service) rig.service.gun.visible = false;
+    }
     vfx.clear();
     vfx.sim = this.sim;
     vfx.deaf = false;

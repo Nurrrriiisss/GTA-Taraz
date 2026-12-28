@@ -541,12 +541,15 @@ export class FleetView {
 
   // ---- Parts that have come off
   private showLoose(sim: WorldSimState, scene: CarScene, round: number) {
+    let cut = false;
     for (const o of sim.loose) {
       let p = this.loose.get(o.id);
       if (!p) {
         const own = this.modelOf(o);
-        // The blow that tore it off is still being worked into the metal. That takes some frames.
-        if (own?.busy && o.age < 0.2) continue;
+        // The blow that tore it off is still being worked into the metal. That takes some frames,
+        // and a hard one tears off several parts, which are cut out one after another.
+        if ((own?.busy || cut) && o.age < 0.2) continue;
+        cut = true;
         own?.go();
         p = this.pick(o, own) ?? undefined;
         if (!p) continue;
@@ -588,9 +591,7 @@ export class FleetView {
     const mid = o.wheel ? new T.Vector3(...o.middle) : box.getCenter(new T.Vector3()),
       g = new T.BufferGeometry(),
       take = <A extends Float32Array | Int8Array | Uint8Array | Uint16Array>(src: A, k: number, to: A) => {
-        list.forEach((i, j) => {
-          for (let c = 0; c < k; c++) to[j * k + c] = src[i * k + c];
-        });
+        for (let j = 0, o = 0; j < list.length; j++) for (let c = 0, i = list[j] * k; c < k; c++) to[o++] = src[i + c];
         return to;
       },
       n = list.length,

@@ -81,6 +81,10 @@ export class Cast {
       }
     }
   }
+  /** Somebody who is waiting for an entrance. */
+  get understudy(): CharacterVisualRig | undefined {
+    return this.spare[0];
+  }
   rigOf(id: string) {
     return this.on.get(id)?.rig;
   }

@@ -213,7 +213,7 @@ export class SkyProbe {
   private last = '';
   private ground: T.Mesh<T.CircleGeometry, T.MeshBasicMaterial>;
   constructor(
-    renderer: T.WebGLRenderer,
+    private renderer: T.WebGLRenderer,
     private sky: SilkSky
   ) {
     this.pmrem = new T.PMREMGenerator(renderer);
@@ -222,6 +222,17 @@ export class SkyProbe {
       new T.MeshBasicMaterial({ fog: false })
     );
     this.ground.position.y = -30;
+  }
+  /** Compile the sky as it is drawn here, without waiting for the result. */
+  start() {
+    const home = this.sky.parent,
+      target = new T.WebGLRenderTarget(4, 4);
+    this.scene.add(this.sky, this.ground);
+    this.renderer.setRenderTarget(target);
+    this.renderer.compile(this.scene, new T.PerspectiveCamera());
+    this.renderer.setRenderTarget(null);
+    home?.add(this.sky);
+    target.dispose();
   }
   /** Paint the reflections again at the next chance. */
   forget() {

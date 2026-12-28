@@ -91,7 +91,9 @@ export class Stage {
     this.sun.shadow.radius = 1.7;
     scene.add(this.sky, this.hemi, this.sun, this.sun.target, this.rim, this.rim.target, this.districts.root);
     this.probe = new SkyProbe(renderer, this.sky);
+    this.probe.start();
     this.post = new Post(renderer, tier);
+    this.post.start();
     this.shadows = new SunShadows(renderer, this.sun, tier);
     this.clouds = new CloudShade(renderer);
     this.simplify();
@@ -115,7 +117,7 @@ export class Stage {
   }
   /** Painted textures live on the graphics card only. Paint them again after it was reset. */
   private rebake() {
-    this.baker = this.bake();
+    this.baker = this.bake().finish();
     this.surfaces.use(this.baker.maps);
     bakeLand();
     this.shadows.setTier(this.tier);
@@ -148,7 +150,7 @@ export class Stage {
     this.tier = tier;
     if (this.detailSize !== size) {
       this.baker.dispose();
-      this.baker = this.bake();
+      this.baker = this.bake().finish();
       this.surfaces.use(this.baker.maps);
     }
     this.shadows.setTier(tier);
@@ -162,9 +164,16 @@ export class Stage {
   }
   /** Compile the shaders of everything in the scene. Resolves when drawing will not stall. */
   warm(camera: T.Camera) {
+    this.baker.finish();
     // Reflections first: a material with a sky to reflect is another program than one without.
     this.reflectSky();
-    return this.post.warm(this.scene, camera, this.overlay ?? undefined);
+    // What only throws shadows is never drawn with its own material.
+    const { root } = this.districts,
+      hidden = root.children.filter((o) => (o.layers.mask & 1) === 0);
+    root.remove(...hidden);
+    const done = this.post.warm(this.scene, camera, this.overlay ?? undefined);
+    if (hidden.length) root.add(...hidden);
+    return done;
   }
   private reflectSky() {
     const sky = this.probe.update(`${Math.round(this.hours * 4)}/${Math.round(this.storm * 4)}`, this.look);

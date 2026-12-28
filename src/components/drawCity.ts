@@ -6,7 +6,7 @@ import {
   TARAZ_RAILWAY_PATH,
   TARAZ_ROADS,
   WORLD_PLAY_BOUNDS,
-  buildCollisionAABBs,
+  cityBoxes,
 } from '../game/tarazMapData';
 import { GROUNDS } from '../game/landmarks';
 import { CREWS, ZONES } from '../game/streetPlaces';
@@ -14,7 +14,6 @@ import { activeDestination, driveRoute, walkingLeg } from '../game/navigation';
 import type { HudSnapshot } from '../game/types';
 
 // Cache geometry, not pixels, so rotation and zoom stay sharp.
-let footprints: ReturnType<typeof buildCollisionAABBs> | undefined;
 function buildLayers(cx = 0, cz = 0, reach = Infinity) {
   const streets = new Map<number, Path2D>();
   for (const r of TARAZ_ROADS) {
@@ -33,7 +32,7 @@ function buildLayers(cx = 0, cz = 0, reach = Infinity) {
   }
   const blocks = new Path2D(),
     sites = new Path2D();
-  for (const b of (footprints ??= buildCollisionAABBs())) {
+  for (const b of cityBoxes()) {
     if (b.kind === 'wall') continue;
     const w = b.maxX - b.minX,
       d = b.maxZ - b.minZ;

@@ -535,8 +535,8 @@ export class Post {
     this.scale = scale;
     this.build();
   }
-  /** Compile materials for the buffer they will be drawn into, without waiting for the result. */
-  warm(scene: T.Scene, camera: T.Camera, overlay?: Overlay) {
+  /** Compile the passes for the buffers they will be drawn into, without waiting for the result. */
+  start() {
     const r = this.renderer,
       last = this.tier.samples || !this.tier.smooth ? null : this.flatPicture;
     for (const [material, target, used] of [
@@ -555,6 +555,12 @@ export class Post {
       r.setRenderTarget(target);
       r.compile(this.stage, this.flat);
     }
+    r.setRenderTarget(null);
+  }
+  /** The same for the scene and the effects. Resolves when everything is ready. */
+  warm(scene: T.Scene, camera: T.Camera, overlay?: Overlay) {
+    const r = this.renderer;
+    this.start();
     if (overlay) {
       r.setRenderTarget(this.layer);
       r.compile(overlay.scene, camera);

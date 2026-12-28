@@ -182,7 +182,9 @@ export class Baker {
   private stage = new T.Scene();
   private camera = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private kept: T.WebGLRenderTarget[] = [];
+  /** Empty until `finish` was called. */
   readonly maps: Detail;
+  private job: (() => void) | null;
   constructor(
     private renderer: T.WebGLRenderer,
     /** Edge of the detail maps in texels. */
@@ -196,26 +198,39 @@ export class Baker {
     const noise = this.material(NOISE),
       slopes = this.material(SLOPES, { map: { value: null }, bump: { value: 1 } });
     const fields = names.map((name) => this.material(patterns[name].field));
-    // Start every compiler first. Drivers work on them side by side.
+    const draft = new T.WebGLRenderTarget(size, size, {
+        depthBuffer: false,
+        minFilter: T.NearestFilter,
+        magFilter: T.NearestFilter,
+      }),
+      sky = this.target(Math.min(512, size)),
+      targets = names.map(() => this.target(size));
+    this.maps = Object.fromEntries([['noise', sky.texture], ...names.map((name, i) => [name, targets[i].texture])]) as unknown as Detail;
+    // Start every compiler now. Drivers work on them side by side, while the city is being built.
+    const back = renderer.getRenderTarget();
+    renderer.setRenderTarget(draft);
     for (const m of [noise, slopes, ...fields]) {
       this.quad.material = m;
       renderer.compile(this.stage, this.camera);
     }
-    const draft = new T.WebGLRenderTarget(size, size, {
-      depthBuffer: false,
-      minFilter: T.NearestFilter,
-      magFilter: T.NearestFilter,
-    });
-    const maps: Partial<Detail> = { noise: this.paint(noise, this.target(Math.min(512, size))) };
-    names.forEach((name, i) => {
-      this.paint(fields[i], draft);
-      slopes.uniforms.map.value = draft.texture;
-      slopes.uniforms.bump.value = (patterns[name].bump * size) / 512;
-      maps[name] = this.paint(slopes, this.target(size));
-    });
-    this.maps = maps as Detail;
-    draft.dispose();
-    for (const m of [noise, slopes, ...fields]) m.dispose();
+    renderer.setRenderTarget(back);
+    this.job = () => {
+      this.paint(noise, sky);
+      names.forEach((name, i) => {
+        this.paint(fields[i], draft);
+        slopes.uniforms.map.value = draft.texture;
+        slopes.uniforms.bump.value = (patterns[name].bump * size) / 512;
+        this.paint(slopes, targets[i]);
+      });
+      draft.dispose();
+      for (const m of [noise, slopes, ...fields]) m.dispose();
+    };
+  }
+  /** Paints the maps, once. Call it as late as possible. */
+  finish() {
+    this.job?.();
+    this.job = null;
+    return this;
   }
   private material(body: string, uniforms: Record<string, T.IUniform> = {}) {
     return new T.ShaderMaterial({
@@ -247,7 +262,6 @@ export class Baker {
     this.renderer.setRenderTarget(target);
     this.renderer.render(this.stage, this.camera);
     this.renderer.setRenderTarget(back);
-    return target.texture;
   }
   dispose() {
     this.kept.forEach((t) => t.dispose());

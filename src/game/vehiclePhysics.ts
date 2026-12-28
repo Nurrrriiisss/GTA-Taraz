@@ -60,7 +60,7 @@ import { collisionIndex } from './spatial';
 import {
   ARRIVAL_POS,
   stationPoint,
-  buildCollisionAABBs,
+  cityBoxes,
   doAABBsOverlap,
   formatGameClock,
   getStreetNameAt,
@@ -410,7 +410,7 @@ export function createInitialSimState(startPhase: GamePhase = 'title', aabbs?: A
       greetTimer: 0,
       inVehicleId: startInCar ? 'player_sedan' : null,
     },
-    aabbs: aabbs ?? buildCollisionAABBs(),
+    aabbs: aabbs ?? cityBoxes(),
     toastText: null,
     toastTimer: 0,
     pursuit: pursuitState(),

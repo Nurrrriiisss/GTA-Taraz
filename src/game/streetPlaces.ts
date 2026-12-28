@@ -4,7 +4,7 @@ import { streetAccess } from './navigation';
 import { BUSINESSES } from './places';
 import { collisionIndex } from './spatial';
 import {
-  buildCollisionAABBs,
+  cityBoxes,
   CITY_GUIDE,
   doAABBsOverlap,
   isPointInTalasRiver,
@@ -42,8 +42,7 @@ export const ZONES: Zone[] = [
 export const zoneAt = (x: number, z: number) =>
   ZONES.find(({ box: [x0, z0, x1, z1] }) => x >= x0 && x < x1 && z >= z0 && z < z1);
 
-const solids = buildCollisionAABBs();
-const grid = collisionIndex(solids);
+const grid = collisionIndex(cityBoxes());
 function free(x: number, z: number, r: number) {
   if (isPointInTalasRiver(x, z, r + 0.5)) return false;
   for (const b of grid.at(x, z))

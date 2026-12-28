@@ -979,6 +979,10 @@ export function buildPlayerCharacterMesh(
 ) {
   return buildHuman('nurislam', textures, castShadows, undefined, worn);
 }
+
+// The pistols of all officers and crews are made of the same two materials.
+const BARREL = new THREE.MeshLambertMaterial({ color: 0x242535 }),
+  GRIP = new THREE.MeshLambertMaterial({ color: 0x12111f });
 export function buildNpcCharacterMesh(
   appearance: NpcAppearanceId,
   textures: ProceduralTextureSet,
@@ -995,16 +999,16 @@ export function buildNpcCharacterMesh(
       x: number,
       y: number,
       z: number,
-      color: number
+      metal: THREE.Material
     ) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color }));
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), metal);
       m.position.set(x, y, z);
       parent.add(m);
     };
     const gun = new THREE.Group();
     gun.position.set(0, -0.04, 0.015);
-    box(gun, 0.071, 0.23, 0.085, 0, -0.055, 0.071, 0x242535);
-    box(gun, 0.066, 0.092, 0.127, 0, 0.012, -0.013, 0x12111f);
+    box(gun, 0.071, 0.23, 0.085, 0, -0.055, 0.071, BARREL);
+    box(gun, 0.066, 0.092, 0.127, 0, 0.012, -0.013, GRIP);
     rig.bones[at.handR].add(gun);
     gun.visible = false;
     rig.service = { gun };

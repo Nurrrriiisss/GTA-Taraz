@@ -697,6 +697,12 @@ export const TARAZ_URBAN_PROPS: UrbanPropSpec[] = [
 ];
 export const TARAZ_STREETLIGHTS: Array<[number, number, number]> = [];
 
+let solids: readonly AABB[] | undefined;
+/**
+ * Everything solid in the finished city. The list never changes, so the simulation, the maps and
+ * every new game share it, and with it the indexes that are built over it.
+ */
+export const cityBoxes = () => (solids ??= buildCollisionAABBs()) as AABB[];
 export function buildCollisionAABBs(): AABB[] {
   // Leave a ten-metre passage from platform 1 to the taxi forecourt.
   const boxes: AABB[] = STATION_WINGS.map(({ x, z, w, d }, i) => ({

@@ -46,6 +46,8 @@ type Props = {
   radio: Radio;
   onCheat: (code: string) => boolean;
   graphics: () => { choice: Choice; level: Level };
+  /** The graphics card that draws the game. */
+  card: { name: string; builtIn: boolean; windows: boolean };
   onGraphics: (choice: Choice) => void;
   setting: (id: Item) => string;
   onSetting: (id: Item, value: string) => void;
@@ -267,6 +269,19 @@ function Options(p: Props) {
           Сейчас: {LEVELS[picture.level].toLowerCase()}. «Авто» подбирает качество под видеокарту и снижает его, если
           игра тормозит.
         </p>
+        {p.card.name && (
+          <p data-testid="gfx-card">
+            Видеокарта: {p.card.name}.
+            {p.card.builtIn && p.card.windows && (
+              <>
+                {' '}
+                Это слабая встроенная карта. Если в ноутбуке есть вторая, включите её для браузера: Параметры Windows →
+                Система → Дисплей → Графика → ваш браузер → Параметры → Высокая производительность. Потом закройте все
+                окна браузера и откройте игру снова.
+              </>
+            )}
+          </p>
+        )}
         <details className="fine-print" data-testid="gfx-details">
           <summary>Подробные настройки</summary>
           {ITEMS.map(({ id, label, choices }) => (

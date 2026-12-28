@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CardHint, CardNotice } from './components/CardNotice';
 import { GameHud } from './components/GameHud';
 import { fetchPosters, GameOverModal, MissionDispatchModal, PauseModal } from './components/GameModals';
 import { IntroOverlay } from './components/IntroOverlay';
@@ -6,6 +7,7 @@ import { TarazSatelliteMap } from './components/TarazSatelliteMap';
 import { TitleScreen } from './components/TitleScreen';
 import { CheatConsole, ShopPanel } from './components/StreetLife';
 import { TouchControls, useTouchScreen } from './components/TouchControls';
+import type { CardState } from './game/render/card';
 import { TarazWorldEngine } from './game/TarazWorldEngine';
 import type { GamePhase, HudSnapshot } from './game/types';
 import { buildHudSnapshot, createInitialSimState, hasSavedProgress } from './game/vehiclePhysics';
@@ -32,6 +34,8 @@ export default function App() {
   const [missionsOpen, setMissionsOpen] = useState(false);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [broken, setBroken] = useState(false);
+  const [card, setCard] = useState<CardState | null>(null);
+  const [weakCard, setWeakCard] = useState('');
   const [consoleOpen, setConsoleOpen] = useState(false);
   const touch = useTouchScreen();
 
@@ -67,9 +71,20 @@ export default function App() {
       setTimeout(fetchPosters, 4000);
     });
     engineRef.current = engine;
+    let fading = 0;
+    engine.onCard = (state) => {
+      clearTimeout(fading);
+      // Nothing to wait for any more, should it happen while the game is still loading.
+      if (state === 'gone') loader?.remove();
+      setCard(state);
+      if (state === 'back') fading = window.setTimeout(() => setCard(null), 7000);
+    };
+    const own = engine.card();
+    if (own.builtIn && own.windows) setWeakCard(own.name);
     if (import.meta.env.DEV) (window as unknown as { __taraz?: TarazWorldEngine }).__taraz = engine;
 
     return () => {
+      clearTimeout(fading);
       engine.dispose();
       engineRef.current = null;
     };
@@ -304,6 +319,8 @@ export default function App() {
       {hud.phase === 'title' && (
         <TitleScreen hasSave={hasSavedProgress()} onStart={handleStart} onContinue={handleContinue} />
       )}
+      {hud.phase === 'title' && weakCard && <CardHint name={weakCard} />}
+      {card && <CardNotice state={card} />}
 
       {hud.phase === 'intro' && (
         <IntroOverlay clock={engineRef.current!.introTime} onSkip={handleSkipIntro} />
@@ -353,6 +370,7 @@ export default function App() {
           }}
           radio={engineRef.current!.radio}
           graphics={() => engineRef.current!.graphics()}
+          card={engineRef.current!.card()}
           onGraphics={(choice) => engineRef.current!.setGraphics(choice)}
           setting={(id) => engineRef.current!.setting(id)}
           onSetting={(id, value) => engineRef.current!.setSetting(id, value)}

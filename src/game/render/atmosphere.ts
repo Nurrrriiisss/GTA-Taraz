@@ -297,6 +297,16 @@ void RE_Direct_Skin(const in IncidentLight l,const in vec3 p,const in vec3 n,con
 
 let installed = false;
 /** Call before the first material compiles. Safe to call again. */
+/**
+ * How a shader compares a depth with a shadow map: `tzDepth(map, vec3)`. The maps have one level only, so every way gives
+ * the same answer. But Direct3D cannot skip samples that are asked for by level: it takes all of them for every pixel, needed
+ * or not. With fixed gradients it can. Other systems skip either way, and some of them are slow with gradients.
+ * A directive needs a line of its own, whatever stands before it.
+ */
+export const depthRead = () => `\n#define tzDepth(map,c) ${platform.direct3d ? 'textureGrad(map,c,vec2(0.),vec2(0.))' : 'textureLod(map,c,0.)'}\n`;
+/** Known before the first shader is written. */
+export const platform = { direct3d: false };
+
 export function installAtmosphere() {
   if (installed) return;
   installed = true;
@@ -310,10 +320,11 @@ export function installAtmosphere() {
   chunk.uv_vertex += '\n#ifdef TZ_SKIN\nvFlesh=flesh;\n#endif\n#if defined( TZ_SKIN ) || defined( TZ_CAR )\nvPart=position;\n#endif\n';
   // The plain filter stays available under another name. Ours chooses between the two.
   chunk.shadowmap_pars_fragment =
-    chunk.shadowmap_pars_fragment.replace(
-      'float getShadow( sampler2DShadow shadowMap,',
-      'float getShadowPlain( sampler2DShadow shadowMap,'
-    ) + SHADOW_GLSL;
+    depthRead() +
+    chunk.shadowmap_pars_fragment
+      .replace('float getShadow( sampler2DShadow shadowMap,', 'float getShadowPlain( sampler2DShadow shadowMap,')
+      .replaceAll('texture( shadowMap, vec3(', 'tzDepth( shadowMap, vec3(') +
+    SHADOW_GLSL;
   T.Material.prototype.onBeforeCompile = function (shader) {
     withAir(shader);
   };

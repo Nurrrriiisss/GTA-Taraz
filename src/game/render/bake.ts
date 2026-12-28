@@ -73,8 +73,8 @@ void main(){
 });
 /** Slope between neighbouring texels, tone and mask. */
 const SLOPES = /* glsl */ `
-uniform sampler2D map;uniform float bump;
-float height(ivec2 p){vec2 h=texelFetch(map,ivec2((p.x+SIZE)%SIZE,(p.y+SIZE)%SIZE),0).rg;return (h.r+h.g/255.)*5.;}
+uniform sampler2D map;uniform float bump;uniform int edge;
+float height(ivec2 p){vec2 h=texelFetch(map,(p+edge)%edge,0).rg;return (h.r+h.g/255.)*5.;}
 void main(){
   ivec2 p=ivec2(gl_FragCoord.xy);float h=height(p);
   vec2 slope=vec2(height(p+ivec2(1,0))-h,height(p+ivec2(0,1))-h);
@@ -177,6 +177,30 @@ export interface Detail {
   brick: T.Texture;
   plaster: T.Texture;
 }
+const PATTERNS = { asphalt: ASPHALT, pavers: PAVERS, turf: TURF, brick: BRICK, plaster: PLASTER };
+type Pattern = keyof typeof PATTERNS;
+const recipe = (body: string, uniforms: Record<string, T.IUniform> = {}) =>
+  new T.ShaderMaterial({
+    uniforms,
+    vertexShader: COVER,
+    fragmentShader: LATTICE + body,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  });
+/** The shaders of the patterns. They are kept for the next size: Windows takes a second to compile them. */
+export class Recipes {
+  readonly noise = recipe(NOISE);
+  readonly slopes = recipe(SLOPES, { map: { value: null }, bump: { value: 1 }, edge: { value: 1 } });
+  readonly fields = Object.fromEntries(Object.entries(PATTERNS).map(([name, p]) => [name, recipe(p.field)])) as Record<Pattern, T.ShaderMaterial>;
+  get all() {
+    return [this.noise, this.slopes, ...Object.values(this.fields)];
+  }
+  dispose() {
+    for (const m of this.all) m.dispose();
+  }
+}
+
 export class Baker {
   private quad = new T.Mesh(new T.PlaneGeometry(2, 2));
   private stage = new T.Scene();
@@ -189,15 +213,13 @@ export class Baker {
     private renderer: T.WebGLRenderer,
     /** Edge of the detail maps in texels. */
     private size: number,
-    private anisotropy: number
+    private anisotropy: number,
+    recipes: Recipes
   ) {
     this.stage.add(this.quad);
     this.quad.frustumCulled = false;
-    const patterns = { asphalt: ASPHALT, pavers: PAVERS, turf: TURF, brick: BRICK, plaster: PLASTER };
-    const names = Object.keys(patterns) as (keyof typeof patterns)[];
-    const noise = this.material(NOISE),
-      slopes = this.material(SLOPES, { map: { value: null }, bump: { value: 1 } });
-    const fields = names.map((name) => this.material(patterns[name].field));
+    const names = Object.keys(PATTERNS) as Pattern[],
+      { noise, slopes, fields } = recipes;
     const draft = new T.WebGLRenderTarget(size, size, {
         depthBuffer: false,
         minFilter: T.NearestFilter,
@@ -209,21 +231,21 @@ export class Baker {
     // Start every compiler now. Drivers work on them side by side, while the city is being built.
     const back = renderer.getRenderTarget();
     renderer.setRenderTarget(draft);
-    for (const m of [noise, slopes, ...fields]) {
+    for (const m of recipes.all) {
       this.quad.material = m;
       renderer.compile(this.stage, this.camera);
     }
     renderer.setRenderTarget(back);
     this.job = () => {
       this.paint(noise, sky);
+      slopes.uniforms.edge.value = size;
       names.forEach((name, i) => {
-        this.paint(fields[i], draft);
+        this.paint(fields[name], draft);
         slopes.uniforms.map.value = draft.texture;
-        slopes.uniforms.bump.value = (patterns[name].bump * size) / 512;
+        slopes.uniforms.bump.value = (PATTERNS[name].bump * size) / 512;
         this.paint(slopes, targets[i]);
       });
       draft.dispose();
-      for (const m of [noise, slopes, ...fields]) m.dispose();
     };
   }
   /** Paints the maps, once. Call it as late as possible. */
@@ -231,17 +253,6 @@ export class Baker {
     this.job?.();
     this.job = null;
     return this;
-  }
-  private material(body: string, uniforms: Record<string, T.IUniform> = {}) {
-    return new T.ShaderMaterial({
-      uniforms,
-      defines: { SIZE: this.size },
-      vertexShader: COVER,
-      fragmentShader: LATTICE + body,
-      depthTest: false,
-      depthWrite: false,
-      toneMapped: false,
-    });
   }
   private target(size: number) {
     const target = new T.WebGLRenderTarget(size, size, {

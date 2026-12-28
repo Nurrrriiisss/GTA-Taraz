@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { WEATHER, type WeatherKind } from '../weather';
 import { air, airUniforms, BLACK, BULBS, installAtmosphere, OPEN } from './atmosphere';
-import { Baker } from './bake';
+import { Baker, Recipes } from './bake';
 import { Districts, Scenery } from './districts';
 import { bakeLand, landTexture, planTexture } from './land';
 import { Mirror } from './mirror';
@@ -59,6 +59,7 @@ export class Stage {
   private hemi = new T.HemisphereLight(0xdbeafe, 0x857862, 0.82);
   private probe: SkyProbe;
   private baker: Baker;
+  private recipes = new Recipes();
   private shadows: SunShadows;
   private clouds: CloudShade;
   private mirror: Mirror;
@@ -70,7 +71,6 @@ export class Stage {
   private time = 0;
   private frustum = new T.Frustum();
   private view = new T.Matrix4();
-  private reset = () => this.rebake();
 
   constructor(
     private renderer: T.WebGLRenderer,
@@ -103,27 +103,29 @@ export class Stage {
     u.uNearMatrix.value = this.shadows.nearMatrix.value;
     u.uFarMatrix.value = this.shadows.farMatrix;
     this.link();
-    renderer.domElement.addEventListener('webglcontextrestored', this.reset);
   }
   private get detailSize() {
     return this.soft && this.tier.detailMap <= 256 ? 128 : this.tier.detailMap;
   }
   private bake() {
-    const baker = new Baker(this.renderer, this.detailSize, this.soft ? 2 : 8);
+    const baker = new Baker(this.renderer, this.detailSize, this.soft ? 2 : 8, this.recipes);
     airUniforms.uNoise.value = baker.maps.noise;
     airUniforms.tzBrick.value = baker.maps.brick;
     airUniforms.tzPlaster.value = baker.maps.plaster;
     return baker;
   }
-  /** Painted textures live on the graphics card only. Paint them again after it was reset. */
-  private rebake() {
+  /** The graphics card was lost and is back. What was painted on it has to be painted again, for the given tier. */
+  renew(tier: Tier) {
+    this.tier = tier;
     this.baker = this.bake().finish();
     this.surfaces.use(this.baker.maps);
     bakeLand();
-    this.shadows.setTier(this.tier);
+    this.shadows.renew();
+    this.water?.renew();
     this.probe.forget();
     this.clouds.forget();
-    this.link();
+    this.post.cut();
+    this.setTier(tier);
   }
   /** Leave out what slow graphics can do without. */
   private simplify() {
@@ -153,27 +155,64 @@ export class Stage {
       this.baker = this.bake().finish();
       this.surfaces.use(this.baker.maps);
     }
+    this.dress(tier);
     this.shadows.setTier(tier);
     this.post.setTier(tier);
-    this.simplify();
     this.link();
+  }
+  /** Everything in a tier that decides about shaders. */
+  private dress(tier: Tier) {
+    this.tier = tier;
+    this.shadows.cast(tier);
+    this.post.dress(tier);
+    this.simplify();
     this.scene.traverse((o) => {
       const m = (o as T.Mesh).material;
       for (const one of Array.isArray(m) ? m : m ? [m] : []) one.needsUpdate = true;
     });
+  }
+  /**
+   * Compiles the shaders of another tier while the game goes on with this one. Resolves when setTier() will not stall
+   * any more: three.js keeps every program that a material has ever had. On Windows a tier takes seconds to compile.
+   */
+  prepare(tier: Tier, camera: T.Camera): Promise<void> {
+    const now = this.tier;
+    this.dress(tier);
+    this.probe.start();
+    this.compile(camera);
+    this.dress(now);
+    return this.settled();
   }
   /** Compile the shaders of everything in the scene. Resolves when drawing will not stall. */
   warm(camera: T.Camera) {
     this.baker.finish();
     // Reflections first: a material with a sky to reflect is another program than one without.
     this.reflectSky();
+    this.compile(camera);
+    return this.settled();
+  }
+  private compile(camera: T.Camera) {
     // What only throws shadows is never drawn with its own material.
     const { root } = this.districts,
       hidden = root.children.filter((o) => (o.layers.mask & 1) === 0);
     root.remove(...hidden);
-    const done = this.post.warm(this.scene, camera, this.overlay ?? undefined);
+    this.post.compile(this.scene, camera, this.overlay ?? undefined);
     if (hidden.length) root.add(...hidden);
-    return done;
+  }
+  /** Things that replace others take over their shaders. Call it before the others are disposed of. */
+  adopt(things: T.Object3D) {
+    if (this.camera) this.post.compileFor(things, this.scene, this.camera, this.overlay ?? undefined);
+  }
+  /** Resolves when no compiler is at work any more. */
+  private settled(): Promise<void> {
+    const programs = [...(this.renderer.info.programs ?? [])] as unknown as { isReady(): boolean }[];
+    return new Promise((done) => {
+      const look = () => {
+        if (programs.every((p) => p.isReady())) done();
+        else setTimeout(look, 15);
+      };
+      look();
+    });
   }
   private reflectSky() {
     this.scene.environment = this.probe.update(this.hours, this.storm, this.look);
@@ -394,8 +433,8 @@ export class Stage {
     if (this.scene.environment) yield { texture: this.scene.environment, samples: 1 };
   }
   dispose() {
-    this.renderer.domElement.removeEventListener('webglcontextrestored', this.reset);
     this.baker.dispose();
+    this.recipes.dispose();
     this.surfaces.dispose();
     this.sky.dispose();
     this.probe.dispose();

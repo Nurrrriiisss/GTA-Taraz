@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { airUniforms, OPEN, PARS } from './atmosphere';
+import { airUniforms, depthRead, OPEN, PARS } from './atmosphere';
 import type { Look } from './palette';
 import type { Tier } from './quality';
 
@@ -213,16 +213,16 @@ export class Post {
         uMist: { value: new T.Vector3() },
         uShaded: this.shaded,
       },
-      /* glsl */ `${DEPTH}${PARS}
+      /* glsl */ `${depthRead()}${DEPTH}${PARS}
       uniform mat4 uCamera;uniform sampler2DShadow uNearShadow;uniform sampler2DShadow uFarShadow;
       uniform mat4 uNearMatrix;uniform mat4 uFarMatrix;uniform vec4 uShadowInfo;uniform vec3 uMist;uniform float uShaded;
       uniform vec4 uBeam;uniform vec4 uBeamDir;uniform vec3 uBeamColor;
       float henyey(float c,float g){return (1.-g*g)/(12.566*pow(max(1e-3,1.+g*g-2.*g*c),1.5));}
       float sunAt(vec3 p){
         vec3 c=(uNearMatrix*vec4(p,1.)).xyz;vec2 e=abs(c.xy-.5);
-        if(max(e.x,e.y)<.49)return textureLod(uNearShadow,c,0.);
+        if(max(e.x,e.y)<.49)return tzDepth(uNearShadow,c);
         c=(uFarMatrix*vec4(p,1.)).xyz;e=abs(c.xy-.5);
-        return uShadowInfo.w>.5&&max(e.x,e.y)<.49?textureLod(uFarShadow,c,0.):1.;
+        return uShadowInfo.w>.5&&max(e.x,e.y)<.49?tzDepth(uFarShadow,c):1.;
       }
       void main(){
         float z=dist(v);
@@ -366,6 +366,8 @@ export class Post {
         uLayer: { value: new T.Vector3() },
         haze: { value: null },
         uHaze: { value: 0 },
+        /** A picture that is stretched gets its edges back. */
+        sharpen: { value: 0 },
         texel: { value: new T.Vector2() },
         exposure: { value: 1 },
         glow: { value: 0 },
@@ -379,7 +381,7 @@ export class Post {
         toWorld: this.toWorld,
         before: this.before,
       },
-      /* glsl */ `${DEPTH}uniform sampler2D map,ao,bloom,fog,soft,layer,haze;uniform vec2 texel,speed;uniform vec3 uLayer;uniform float uHaze;
+      /* glsl */ `${DEPTH}uniform sampler2D map,ao,bloom,fog,soft,layer,haze;uniform vec2 texel,speed;uniform vec3 uLayer;uniform float uHaze,sharpen;
       uniform float exposure,glow,night,cover,time,film;uniform vec3 tint,sun;uniform mat4 toWorld,before;
       // ACES filmic tone mapping: the fit of the reference and output transforms by Stephen Hill.
       vec3 aces(vec3 c){
@@ -410,15 +412,13 @@ export class Post {
         // Hot air and shock waves bend what lies behind them.
         if(uHaze>.5)at+=texture2D(haze,v).rg;
         vec3 c=texture2D(map,at).rgb;
-        #ifdef SHARPEN
-        {
+        if(sharpen>0.){
           // Give back the crispness that drawing at a lower resolution takes away.
           vec3 a=texture2D(map,at+vec2(texel.x,0.)).rgb,b=texture2D(map,at-vec2(texel.x,0.)).rgb,
             d=texture2D(map,at+vec2(0.,texel.y)).rgb,e=texture2D(map,at-vec2(0.,texel.y)).rgb;
           vec3 lo=min(c,min(min(a,b),min(d,e))),hi=max(c,max(max(a,b),max(d,e)));
-          c=clamp(c+(c*4.-a-b-d-e)*SHARPEN,lo,hi);
+          c=clamp(c+(c*4.-a-b-d-e)*sharpen,lo,hi);
         }
-        #endif
         if(speed.x>.001){
           vec4 w=toWorld*vec4(view(v,z),1.),p=before*w;
           vec2 path=(v-(p.xy/p.w*.5+.5))*speed.x*smoothstep(speed.y,speed.y+9.,z);
@@ -516,12 +516,7 @@ export class Post {
     this.finish.uniforms.texel.value.set(1 / x, 1 / y);
     this.fogLift.uniforms.fogTexel.value.set(1 / this.fogA.width, 1 / this.fogA.height);
     this.edges.uniforms.texel.value.set(1 / full.x, 1 / full.y);
-    const sharpen = this.tier.bloom && fit < 0.97 ? '.1' : '';
-    if ((this.finish.defines.SHARPEN ?? '') !== sharpen) {
-      if (sharpen) this.finish.defines.SHARPEN = sharpen;
-      else delete this.finish.defines.SHARPEN;
-      this.finish.needsUpdate = true;
-    }
+    this.finish.uniforms.sharpen.value = this.tier.bloom && fit < 0.97 ? 0.1 : 0;
     airUniforms.uMirrorInfo.value.x = 1 / x;
     airUniforms.uMirrorInfo.value.y = 1 / y;
   }
@@ -557,10 +552,14 @@ export class Post {
     }
     r.setRenderTarget(null);
   }
-  /** The same for the scene and the effects. Resolves when everything is ready. */
-  warm(scene: T.Scene, camera: T.Camera, overlay?: Overlay) {
-    const r = this.renderer;
+  /** The same for the scene and the effects. */
+  compile(scene: T.Scene, camera: T.Camera, overlay?: Overlay) {
     this.start();
+    this.compileFor(scene, scene, camera, overlay);
+  }
+  /** Some things of the scene, and the effects. Compilers are not asked for what is there already. */
+  compileFor(things: T.Object3D, scene: T.Scene, camera: T.Camera, overlay?: Overlay) {
+    const r = this.renderer;
     if (overlay) {
       r.setRenderTarget(this.layer);
       r.compile(overlay.scene, camera);
@@ -568,16 +567,19 @@ export class Post {
       r.compile(overlay.bend, camera);
     }
     r.setRenderTarget(this.scene);
-    const done = r.compileAsync(scene, camera);
+    r.compile(things, camera, scene);
     r.setRenderTarget(null);
-    return done;
   }
-  /** Change the tier while the game runs. */
-  setTier(tier: Tier) {
+  /** Everything in a tier that decides about shaders. The buffers come with setTier(). */
+  dress(tier: Tier) {
     this.tier = tier;
     this.aoPass.defines.TAPS = Math.max(1, tier.ao);
     this.fogPass.defines.STEPS = Math.max(1, tier.fog);
     this.aoPass.needsUpdate = this.fogPass.needsUpdate = true;
+  }
+  /** Change the tier while the game runs. */
+  setTier(tier: Tier) {
+    this.dress(tier);
     this.build();
   }
   private draw(material: T.ShaderMaterial, target: T.WebGLRenderTarget | null) {

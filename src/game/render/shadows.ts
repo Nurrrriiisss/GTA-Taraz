@@ -31,8 +31,8 @@ float tzFarLight(vec3 w,vec3 n){
   #endif
   if(edge>=.5)return rest;
   float t=1./2048.;
-  float lit=textureLod(uFarShadow,vec3(f.xy+vec2(-.5,-1.2)*t,f.z),0.)+textureLod(uFarShadow,vec3(f.xy+vec2(1.2,-.5)*t,f.z),0.)
-    +textureLod(uFarShadow,vec3(f.xy+vec2(.5,1.2)*t,f.z),0.)+textureLod(uFarShadow,vec3(f.xy+vec2(-1.2,.5)*t,f.z),0.);
+  float lit=tzDepth(uFarShadow,vec3(f.xy+vec2(-.5,-1.2)*t,f.z))+tzDepth(uFarShadow,vec3(f.xy+vec2(1.2,-.5)*t,f.z))
+    +tzDepth(uFarShadow,vec3(f.xy+vec2(.5,1.2)*t,f.z))+tzDepth(uFarShadow,vec3(f.xy+vec2(-1.2,.5)*t,f.z));
   return mix(lit*.25,rest,smoothstep(.44,.5,edge));
 }
 float getShadow(sampler2DShadow map,vec2 size,float intensity,float bias,float radius,vec4 coord){
@@ -72,7 +72,7 @@ float getShadow(sampler2DShadow map,vec2 size,float intensity,float bias,float r
         lit=0.;
         for(int i=0;i<TAPS;i++){
           vec2 o=vogelDiskSample(i,TAPS,spin)*wide;
-          lit+=textureLod(map,vec3(c.xy+o,c.z+dot(o,tilt)),0.);
+          lit+=tzDepth(map,vec3(c.xy+o,c.z+dot(o,tilt)));
         }
         lit/=float(TAPS);
       }
@@ -171,7 +171,7 @@ export class SunShadows {
     this.tier = tier;
     const { shadow } = this.light,
       d = tier.shadowReach || 40;
-    this.renderer.shadowMap.enabled = this.light.castShadow = tier.shadow > 0;
+    this.cast(tier);
     this.renderer.shadowMap.autoUpdate = false;
     shadow.map?.dispose();
     shadow.map = null;
@@ -224,6 +224,14 @@ export class SunShadows {
     this.light.position.copy(at).addScaledVector(dir, 200);
     this.light.updateMatrixWorld();
     this.light.target.updateMatrixWorld();
+  }
+  /** Whether there are shadows at all. Every material that is lit needs another shader without them. */
+  cast(tier: Tier) {
+    this.renderer.shadowMap.enabled = this.light.castShadow = tier.shadow > 0;
+  }
+  /** The graphics card was lost, and with it what three.js does not make again by itself. */
+  renew() {
+    this.raw = null;
   }
   /** Forget the wide map, for example after a jump across the city. */
   invalidate() {

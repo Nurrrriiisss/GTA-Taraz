@@ -1,5 +1,6 @@
 // Graphics tiers and the frame budget they have to fit in.
 import type { CarQuality } from '../cars/fleetView';
+import { isBuiltIn } from './card';
 export type Level = 'low' | 'medium' | 'high' | 'ultra';
 export type Choice = Level | 'auto';
 export interface Tier {
@@ -165,7 +166,7 @@ export function resolveLevel(choice: Choice, gpu: string, software: boolean, tou
   if (choice !== 'auto') return choice;
   if (software) return 'low';
   // Shared-memory GPUs run out of bandwidth long before they run out of arithmetic.
-  if (touch || /Mali|Adreno|PowerVR|Intel(?!.*Arc)|Radeon(\(TM\))? (Vega|Graphics)/i.test(gpu)) return 'medium';
+  if (touch || /Mali|Adreno|PowerVR/i.test(gpu) || isBuiltIn(gpu)) return 'medium';
   return 'high';
 }
 export const lowerLevel = (level: Level): Level | null => ORDER[ORDER.indexOf(level) - 1] ?? null;
@@ -183,4 +184,28 @@ export function saveChoice(choice: Choice) {
   } catch {
     // Private windows may refuse storage. The choice then lasts until the tab closes.
   }
+}
+
+const LOST = 'taraz_card_lost_at';
+/** The level at which the browser lost the graphics card, for as long as this tab lives. */
+export function lossAt(): Level | null {
+  try {
+    const level = sessionStorage.getItem(LOST) as Level | null;
+    return level && ORDER.includes(level) ? level : null;
+  } catch {
+    return null;
+  }
+}
+export function rememberLoss(level: Level | null) {
+  try {
+    if (level) sessionStorage.setItem(LOST, level);
+    else sessionStorage.removeItem(LOST);
+  } catch {
+    // Without storage the game starts with the usual level again.
+  }
+}
+/** What was too much once is not tried again: the level below it, or less if less was asked for. */
+export function safeLevel(level: Level, lost: Level | null): Level {
+  if (!lost || ORDER.indexOf(level) < ORDER.indexOf(lost)) return level;
+  return lowerLevel(lost) ?? 'low';
 }

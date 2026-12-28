@@ -30,8 +30,11 @@ import { estimate, GpuClock, Overlay, type Reading } from './render/overlay';
 import { compose, crowdsOf, Limiter, loadSettings, parse, saveSettings, show, type Item, type Settings } from './render/settings';
 import {
   loadChoice,
+  lossAt,
   lowerLevel,
+  rememberLoss,
   resolveLevel,
+  safeLevel,
   saveChoice,
   TIERS,
   type Choice,
@@ -39,6 +42,8 @@ import {
   type Tier,
 } from './render/quality';
 import { Solids } from './render/solids';
+import { platform } from './render/atmosphere';
+import { cardName, cardOf, isBuiltIn, isDirect3D, isSoftware, type CardState } from './render/card';
 import { Stage } from './render/stage';
 import { Arrival } from './motion/arrival';
 import { ChaseCamera } from './motion/camera';
@@ -239,17 +244,36 @@ export class TarazWorldEngine {
 
   /** The player's choice, and the tier it leads to on this GPU. */
   public graphics(): { choice: Choice; level: Level } {
-    return { choice: this.choice, level: this.level };
+    return { choice: this.choice, level: this.heading ?? this.level };
   }
   public setGraphics(choice: Choice): void {
     this.choice = choice;
     saveChoice(choice);
     this.governor.reset();
-    this.applyLevel(resolveLevel(choice, this.gpu, this.isSoftwareGl, matchMedia('(pointer: coarse)').matches));
-    // The game sleeps behind the menu. Show the new look there at once.
-    if (this.sleeping) this.drawScene();
+    // Whoever chooses anew may try again what was too much before.
+    rememberLoss(null);
+    this.moveTo(this.levelFor(choice));
+  }
+  private levelFor(choice: Choice): Level {
+    return safeLevel(resolveLevel(choice, this.gpu, this.isSoftwareGl, matchMedia('(pointer: coarse)').matches), lossAt());
+  }
+  /** The level that is being prepared, while the game still draws with the old one. */
+  private heading: Level | null = null;
+  private moves = 0;
+  /** Change the level without a stop: its shaders are compiled before anything else changes. */
+  private moveTo(level: Level): void {
+    const move = ++this.moves;
+    this.heading = level;
+    void this.stage.prepare(compose(level, this.settings), this.camera).then(() => {
+      if (move !== this.moves || this.disposed || this.lost) return;
+      this.applyLevel(level);
+      // The game sleeps behind the menu. Show the new look there at once.
+      if (this.sleeping) this.drawScene();
+    });
   }
   private applyLevel(level: Level): void {
+    this.moves++;
+    this.heading = null;
     this.level = level;
     const tier = (this.tier = compose(level, this.settings));
     this.renderer.setPixelRatio(this.pixelRatio());
@@ -259,6 +283,49 @@ export class TarazWorldEngine {
     this.vfx.setLevel(this.settings.particles ?? level, tier.sheet);
     this.crowd.share = crowdsOf(level, this.settings).people;
   }
+  /** The card that draws the game, and whether it is the weak one inside the processor. */
+  public card(): { name: string; builtIn: boolean; windows: boolean } {
+    return { name: cardName(this.gpu), builtIn: isBuiltIn(this.gpu), windows: isDirect3D(this.gpu) };
+  }
+  /** Told when the card is lost, back, or gone for good. */
+  public onCard: (state: CardState) => void = () => {};
+  /** The browser has lost the graphics card: its driver started anew, or the laptop changed to its other card. */
+  private lost = false;
+  private patience = 0;
+  private cardLost = (): void => {
+    if (this.lost || this.disposed) return;
+    this.lost = true;
+    rememberLoss(this.level);
+    // The page may have to be loaded again. What was reached must not go with it.
+    this.handlePageHide();
+    this.dropKeys();
+    this.audio.silenceLoops();
+    this.updateMusic();
+    this.patience = window.setTimeout(() => this.onCard('gone'), 6000);
+    this.onCard('lost');
+  };
+  /** Paints everything again that was on the card, one level lower than before. */
+  private cardBack = (): void => {
+    if (this.disposed) return;
+    clearTimeout(this.patience);
+    // It happened behind the loading screen, where nothing can be picked up again.
+    if (!this.frameId) return this.onCard('gone');
+    this.overlay.gpu.renew();
+    this.governor.reset();
+    const level = this.levelFor(this.choice);
+    this.stage.renew(compose(level, this.settings));
+    this.applyLevel(level);
+    void this.stage.warm(this.camera).then(() => {
+      if (this.disposed) return;
+      this.lost = false;
+      if (this.bench) this.endBenchmark(true);
+      this.stage.jumped();
+      if (this.sleeping) this.drawScene();
+      this.wakeRenderer();
+      this.updateMusic();
+      this.onCard('back');
+    });
+  };
   /** Share of the full resolution: what the player wants, and what the governor leaves of it. */
   private get share() {
     return (this.settings.resolution ?? 1) * (this.settings.dynamic === false ? 1 : this.governor.scale);
@@ -274,8 +341,7 @@ export class TarazWorldEngine {
     this.settings = next;
     saveSettings(next);
     this.governor.reset();
-    this.applyLevel(this.level);
-    if (this.sleeping) this.drawScene();
+    this.moveTo(this.heading ?? this.level);
   }
   /** For the panel behind F3. All of it is counted at the moment of asking. */
   private reading(): Reading {
@@ -318,11 +384,11 @@ export class TarazWorldEngine {
   private musicLevel = 1;
   private updateMusic() {
     const s = this.sim;
-    const audible = !document.hidden && !this.mapOpen && !this.audio.isMuted();
+    const audible = !document.hidden && !this.lost && !this.mapOpen && !this.audio.isMuted();
     this.audio.departure(audible && s.phase === 'intro', s.introElapsed);
     const playing = s.phase === 'playing';
     // Reading the map is no reason to cut the song.
-    const heard = !document.hidden && !this.audio.isMuted();
+    const heard = !document.hidden && !this.lost && !this.audio.isMuted();
     this.radio.sync(heard, playing && !!s.player.inVehicleId, s.phase === 'paused', playing);
     // Sirens, dialogue and headphones on the street sit above the music.
     const goal = (s.player.inVehicleId || !playing ? 1 : 0.72) * (playing && s.activeDialogue ? 0.6 : 1);
@@ -392,6 +458,7 @@ export class TarazWorldEngine {
   private wakeRenderer() {
     if (
       this.disposed ||
+      this.lost ||
       !this.sleeping ||
       document.hidden ||
       this.mapOpen ||
@@ -421,30 +488,7 @@ export class TarazWorldEngine {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
 
-    // 1. Software-WebGL probe
-    this.isSoftwareGl = (() => {
-      try {
-        const probeCanvas = document.createElement('canvas');
-        const gl = probeCanvas.getContext('webgl2');
-        if (!gl) return true;
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-        const gpu = (this.gpu = String(gl.getParameter(param)));
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
-      }
-    })();
-
-    this.level = resolveLevel(
-      this.choice,
-      this.gpu,
-      this.isSoftwareGl,
-      matchMedia('(pointer: coarse)').matches
-    );
-
-    // 2. Renderer setup
+    // 1. The renderer, and the card it draws with. A laptop may have two, and only this context knows its own.
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
     this.renderer = new THREE.WebGLRenderer({
@@ -452,6 +496,13 @@ export class TarazWorldEngine {
       antialias: false,
       powerPreference: 'high-performance',
     });
+    this.renderer.domElement.addEventListener('webglcontextlost', this.cardLost);
+    this.gpu = cardOf(this.renderer.getContext());
+    this.isSoftwareGl = isSoftware(this.gpu);
+    platform.direct3d = isDirect3D(this.gpu);
+    this.level = this.levelFor(this.choice);
+
+    // 2. How it draws
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     // The film curve is part of the last pass, after bloom.
     this.renderer.toneMapping = THREE.NoToneMapping;
@@ -613,6 +664,8 @@ export class TarazWorldEngine {
     // The presets decide about the crowd and the sheets of the effects, too.
     this.crowd.share = crowdsOf(this.level, this.settings).people;
     this.vfx.setLevel(this.settings.particles ?? this.level, this.tier.sheet);
+    // After the listeners of three.js and of the effects, which bring back their own things.
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.cardBack);
     // Compilers work in the background while the loading screen stays up.
     this.ready = Promise.all([this.stage.warm(this.camera), this.vfx.load().catch(() => {})]).then(() => {
       if (this.disposed) return;
@@ -770,15 +823,16 @@ export class TarazWorldEngine {
   /** Hold 60 frames a second: fewer pixels first, a lower tier next. See render/governor.ts. */
   private keepPace(frame: number): void {
     // While it is measured the picture must not change.
-    if (this.isSoftwareGl || this.bench) return;
+    // While another level is being compiled, the frames say nothing about either of the two.
+    if (this.isSoftwareGl || this.bench || this.heading) return;
     // A limit set by hand is not slowness.
     this.governor.goal = Math.min(60, this.settings.fps || 60);
     const order = this.governor.frame(frame);
     if (order === 'scale') this.stage.post.setScale(this.share);
     else if (order === 'lower') {
       this.before = this.level;
-      this.applyLevel(lowerLevel(this.level) ?? this.level);
-    } else if (order === 'raise' && this.before) this.applyLevel(this.before);
+      this.moveTo(lowerLevel(this.level) ?? this.level);
+    } else if (order === 'raise' && this.before) this.moveTo(this.before);
   }
 
   private handleResize = (): void => {
@@ -1190,6 +1244,7 @@ export class TarazWorldEngine {
   /** Plays nine scenes and shows what they cost on this computer. The progress is saved before. */
   public startBenchmark(): void {
     if (this.progressed) saveSafehouseProgress(this.sim);
+    if (this.heading) this.applyLevel(this.heading);
     this.restartGame(true);
     // From here on nothing may be written over it.
     this.progressed = false;
@@ -1593,7 +1648,7 @@ export class TarazWorldEngine {
 
   private tick = (): void => {
     if (this.disposed) return;
-    if (this.mapOpen || document.hidden || this.sim.phase === 'paused' || this.sim.phase === 'gameover') {
+    if (this.lost || this.mapOpen || document.hidden || this.sim.phase === 'paused' || this.sim.phase === 'gameover') {
       this.sleeping = true;
       return;
     }
@@ -1879,6 +1934,9 @@ export class TarazWorldEngine {
 
   public dispose(): void {
     this.disposed = true;
+    clearTimeout(this.patience);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.cardLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.cardBack);
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     window.removeEventListener('resize', this.handleResize);

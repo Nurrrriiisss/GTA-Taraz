@@ -10,13 +10,17 @@ uniform vec4 uBulb[${BULBS}];uniform vec3 uBulbColor[${BULBS}];uniform float uBu
 uniform vec4 uBeam;uniform vec4 uBeamDir;uniform vec3 uBeamColor;uniform vec4 uShelter[2];
 uniform sampler2DShadow uNearShadow;uniform sampler2DShadow uFarShadow;
 uniform mat4 uNearMatrix;uniform mat4 uFarMatrix;uniform vec4 uShadowInfo;uniform float uShaded;
-/** Sunlight that gets past houses, trees and cars to this place in the air. */
+/**
+ * Sunlight that gets past houses, trees and cars to this place in the air.
+ * This runs for every corner, not for every pixel, so it must be texture() and never textureLod(): Direct3D
+ * cannot compare depths with a chosen level there, and Windows would compile the shader anew for every draw.
+ */
 float sunAt(vec3 p){
   if(uShaded<.5)return 1.;
   vec3 c=(uNearMatrix*vec4(p,1.)).xyz;vec2 e=abs(c.xy-.5);
-  if(max(e.x,e.y)<.49)return textureLod(uNearShadow,c,0.);
+  if(max(e.x,e.y)<.49)return texture(uNearShadow,c);
   c=(uFarMatrix*vec4(p,1.)).xyz;e=abs(c.xy-.5);
-  return uShadowInfo.w>.5&&max(e.x,e.y)<.49?textureLod(uFarShadow,c,0.):1.;
+  return uShadowInfo.w>.5&&max(e.x,e.y)<.49?texture(uFarShadow,c):1.;
 }
 struct Lit{vec3 all_;vec3 right;vec3 up;vec3 behind;};
 void add(inout Lit l,vec3 color,vec3 dir,float round_){

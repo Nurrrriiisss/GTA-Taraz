@@ -68,6 +68,14 @@ export class GpuClock {
     this.gl = renderer.getContext() as WebGL2RenderingContext;
     this.ext = this.gl.getExtension('EXT_disjoint_timer_query_webgl2');
   }
+  /** The graphics card was lost, and all questions with it. */
+  renew() {
+    this.asked = [];
+    this.spare = [];
+    this.open = false;
+    this.ms = null;
+    this.ext = this.gl.getExtension('EXT_disjoint_timer_query_webgl2');
+  }
   get supported() {
     return !!this.ext;
   }

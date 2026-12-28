@@ -149,11 +149,11 @@ export class VfxManager {
     this.world.add(this.marks.mesh, this.skids.mesh, this.scrap.root);
     this.uniforms.uFar.value = p.reach * 0.8;
   }
+  /** Takes everything out of the world and returns what is left to do. */
   private demolish() {
-    this.air.clear();
-    this.bend.clear();
-    this.world.clear();
-    for (const part of [this.billows, this.sparks, this.haze, this.marks, this.skids, this.scrap]) part.dispose();
+    const old = [this.billows, this.sparks, this.haze, this.marks, this.skids, this.scrap];
+    for (const place of [this.air, this.bend, this.world]) place.clear();
+    return () => old.forEach((part) => part.dispose());
   }
   /** Another graphics level: every pool gets a new size, and the old ones are freed. */
   setLevel(level: Level, sheet: 0.5 | 1) {
@@ -162,8 +162,10 @@ export class VfxManager {
     this.sheets.setScale(sheet);
     if (next === this.preset) return;
     this.preset = next;
-    this.demolish();
+    const clear = this.demolish();
     this.build();
+    this.stage.adopt(this.world);
+    clear();
     const o = this.stage.overlay!;
     o.scale = next.layer;
     o.mirrored = next.mirrored;
@@ -476,7 +478,7 @@ export class VfxManager {
     this.billows.mesh.visible = this.billows.shade.visible = this.sparks.mesh.visible = false;
   }
   dispose() {
-    this.demolish();
+    this.demolish()();
     this.sheets.dispose();
     this.world.removeFromParent();
     this.stage.overlay = null;

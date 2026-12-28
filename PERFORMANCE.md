@@ -61,6 +61,28 @@ Checked and not slow: cars against each other, the river, distant particles. Pix
 - Songs, photos and the backdrop of the intro are files of their own and load when they are needed. The single-page edition still has everything inside.
 - Shaders compile while the city is being built. Six packages that nothing used are gone, and so is dead code.
 
+## Windows: a fault that does not show on Linux
+
+Everything above was tested on Linux only. On Windows the browser draws through Direct3D, and there the game was slow even with a strong graphics card. The reason was the shader of smoke, fire and sparks: it read the shadow map in a way that the compiler of Windows does not accept for corners. These effects were not drawn at all, and the shader was compiled again for every attempt, three times in a row. The graphics card was waiting all the while.
+
+The game is now tested in Chrome 131 for Windows, too: Direct3D 11, the compiler of Microsoft, run with Wine. There is no graphics card, so the numbers are good for comparing only. The same scenario, 33 seconds, High, 640 × 360:
+
+| | Before | Now |
+| --- | --- | --- |
+| Shader compilations that failed | 171 | **0** |
+| Time spent on them | 21.5 s | **0 s** |
+| Pictures drawn | 18 | **138** |
+| Stop when the level changes, High → Medium | 2.1 s | **0.7 s** |
+| Medium → Low | 6.0 s | **0.7 s** |
+| Low → High | 1.6 s | **0.8 s** |
+
+- The shaders of a new level are compiled in the background while the old level goes on drawing. That matters because "Auto" lowers the level just when the game is slow already.
+- Direct3D can now skip samples of the shadow maps that are not needed. Not a single pixel of the picture has changed.
+- The name of the graphics card comes from the very canvas that draws the game. On a laptop with two cards it could be the wrong one before. **Esc → Параметры** shows it. If the game was given the card inside the processor, the title screen explains how to turn on the other one.
+- When the browser loses the graphics card, the game saves the progress, pauses and paints everything again, one level lower. If the picture is not back after six seconds, there is a button to restart. The loss itself did not happen here, so its cause is not known.
+
+All 208 shaders of the four levels were also compiled and drawn with the library of Chrome 150. A test keeps this fault from coming back.
+
 ## Measurements
 
 Nine identical scenes, the old version (`bac90db`) and the new one in turn on the same machine, twice each, level High. The time of the processor covers the game, the preparation of the picture and the commands for the graphics card. While it is measured everything is drawn with zero vertices, so the software renderer does not get in the way.

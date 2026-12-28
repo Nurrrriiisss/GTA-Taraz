@@ -12,6 +12,7 @@ export class Glimpse {
   readonly mesh: T.Mesh;
   private query: WebGLQuery | null = null;
   private waiting = false;
+  private open = false;
   private since = 0;
   private frame = 0;
   private gl: WebGL2RenderingContext;
@@ -41,18 +42,17 @@ export class Glimpse {
     this.mesh.name = 'Glimpse';
     this.mesh.frustumCulled = this.mesh.visible = false;
     this.mesh.renderOrder = 98;
-    let open = false;
     this.mesh.onBeforeRender = (_r, _s, c) => {
       if (this.waiting || c !== camera()) return;
       this.query ??= gl.createQuery();
       if (!this.query) return;
       gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, this.query);
-      open = true;
+      this.open = true;
     };
     this.mesh.onAfterRender = () => {
-      if (!open) return;
+      if (!this.open) return;
       gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
-      open = false;
+      this.open = false;
       this.waiting = true;
     };
   }
@@ -72,6 +72,12 @@ export class Glimpse {
   }
   /** After a jump to another place nothing is known. */
   forget() {
+    this.since = 0;
+  }
+  /** The graphics card was lost, and the question with it. */
+  renew() {
+    this.query = null;
+    this.waiting = this.open = false;
     this.since = 0;
   }
   dispose() {

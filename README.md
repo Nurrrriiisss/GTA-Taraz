@@ -28,6 +28,8 @@ The game picks a quality tier for your GPU. If frames get slow it first draws fe
 
 **F3** shows frames per second, the slowest hundredth of them, processor and graphics card times, draw calls, memory and more. What was slow, what was done about it and the measurements are in [PERFORMANCE.md](PERFORMANCE.md).
 
+**A laptop with two graphics cards?** Windows often gives a browser the weak one inside the processor. The game then says so on the title screen. To change it, open Windows Settings → System → Display → Graphics, choose your browser, Options → High performance, and restart the browser.
+
 ## Move
 
 ![Sprint, leap, kick, getting in, car hit, arrest, conversation, reversing](screenshots/motion.jpg)

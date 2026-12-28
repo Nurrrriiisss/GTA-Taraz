@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { Governor } from './governor';
 import { FrameLog } from './overlay';
-import { BUDGET, lowerLevel, ORDER, readChoice, resolveLevel, TIERS, type Level, type Tier } from './quality';
+import { BUDGET, lowerLevel, ORDER, readChoice, resolveLevel, safeLevel, TIERS, type Level, type Tier } from './quality';
+import { cardName, isBuiltIn, isDirect3D, isSoftware } from './card';
+import { depthRead, platform } from './atmosphere';
 import { compose, crowdsOf, ITEMS, Limiter, parse, readSettings, show, writeSettings, type Settings } from './settings';
 import { blankLook, HOURS, lookAt } from './palette';
 import { heightField, PANORAMA, paintRange } from './mountains';
@@ -206,4 +209,40 @@ test('the governor keeps to what the player has set', () => {
   calm.goal = 30;
   assert.deepEqual(drive(calm, 30, () => 1 / 30), []);
   assert.match(drive(calm, 6, () => 1 / 20)[0], /^scale/);
+});
+test('the name of the graphics card is read out of what the browser tells', () => {
+  const rtx = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4050 Laptop GPU (0x000028A1) Direct3D11 vs_5_0 ps_5_0, D3D11)',
+    uhd = 'ANGLE (Intel, Intel(R) UHD Graphics (0x0000A7A8) Direct3D11 vs_5_0 ps_5_0, D3D11)',
+    mac = 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)';
+  assert.equal(cardName(rtx), 'NVIDIA GeForce RTX 4050 Laptop GPU');
+  assert.equal(cardName(uhd), 'Intel(R) UHD Graphics');
+  assert.equal(cardName(mac), 'Apple M2');
+  assert.equal(cardName('ANGLE (NVIDIA GeForce RTX 3060)'), 'NVIDIA GeForce RTX 3060');
+  assert.equal(cardName('Adreno (TM) 740'), 'Adreno (TM) 740');
+  assert.deepEqual([rtx, uhd, mac].map(isBuiltIn), [false, true, false]);
+  assert.deepEqual([rtx, uhd, mac].map(isDirect3D), [true, true, false]);
+  assert.ok(isSoftware('ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)') && !isSoftware(rtx));
+  assert.equal(resolveLevel('auto', rtx, false, false), 'high');
+  assert.equal(resolveLevel('auto', uhd, false, false), 'medium');
+});
+test('after the card was lost the game starts below the level that was too much', () => {
+  assert.equal(safeLevel('high', null), 'high');
+  assert.equal(safeLevel('high', 'high'), 'medium');
+  assert.equal(safeLevel('ultra', 'high'), 'medium');
+  assert.equal(safeLevel('low', 'high'), 'low');
+  assert.equal(safeLevel('low', 'low'), 'low');
+});
+test('shadow maps are read in a way that Direct3D can compile and skip', () => {
+  // textureLod() on a shadow map cannot be compiled for corners there. Windows then tries again with every draw.
+  const files = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? files(dir + f.name + '/') : f.name.endsWith('.ts') && !f.name.endsWith('.test.ts') ? [dir + f.name] : []));
+  const all = files(new URL('../', import.meta.url).pathname);
+  assert.ok(all.length > 50);
+  for (const f of all) assert.doesNotMatch(readFileSync(f, 'utf8'), /textureLod\(\s*(uNearShadow|uFarShadow|shadowMap)\b/, f);
+  const before = platform.direct3d;
+  platform.direct3d = true;
+  assert.match(depthRead(), /^\n#define tzDepth\(map,c\) textureGrad\(.*\)\n$/);
+  platform.direct3d = false;
+  assert.match(depthRead(), /^\n#define tzDepth\(map,c\) textureLod\(.*\)\n$/);
+  platform.direct3d = before;
 });

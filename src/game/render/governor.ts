@@ -4,13 +4,15 @@
 export type Order = 'scale' | 'lower' | 'raise' | null;
 const STEP = 0.85,
   FLOOR = 0.6,
-  /** Slower than 55 frames a second counts as slow, better than 57 as settled. */
-  SLOW = 1 / 55,
-  FINE = 1 / 57;
+  /** With 60 as the goal, less than 55 frames a second counts as slow, more than 57 as settled. */
+  SLOW = 55 / 60,
+  FINE = 57 / 60;
 
 export class Governor {
   /** Share of the usual resolution to draw at. */
   scale = 1;
+  /** Frames per second to hold: 60, or less when the player has set a lower limit. */
+  goal = 60;
   private time = 0;
   private frames = 0;
   private slowFor = 0;
@@ -20,7 +22,14 @@ export class Governor {
   /** Fewer pixels did not help, so the limit is elsewhere. */
   private pixelsHelp = true;
   private tierHelps = true;
-  constructor(private canLower: () => boolean) {}
+  constructor(
+    private canLower: () => boolean,
+    /** Whether the player lets the resolution change. */
+    private canScale: () => boolean = () => true
+  ) {}
+  private slow(pace: number) {
+    return pace > 1 / (this.goal * SLOW);
+  }
   reset() {
     this.scale = 1;
     this.time = this.frames = this.slowFor = this.fineFor = 0;
@@ -48,7 +57,7 @@ export class Governor {
     const t = this.trial!;
     this.trial = null;
     if (t.kind === 'up') {
-      if (pace <= SLOW) return null;
+      if (!this.slow(pace)) return null;
       this.scale = t.scale;
       this.fineFor = -40;
       return this.change('scale');
@@ -64,11 +73,11 @@ export class Governor {
     return this.change('raise');
   }
   private watch(pace: number): Order {
-    this.slowFor = pace > SLOW ? this.slowFor + 1 : 0;
-    this.fineFor = pace < FINE ? this.fineFor + 1 : Math.min(0, this.fineFor);
+    this.slowFor = this.slow(pace) ? this.slowFor + 1 : 0;
+    this.fineFor = pace < 1 / (this.goal * FINE) ? this.fineFor + 1 : Math.min(0, this.fineFor);
     if (this.slowFor >= 2) {
       this.slowFor = this.fineFor = 0;
-      if (this.pixelsHelp && this.scale > FLOOR) {
+      if (this.pixelsHelp && this.scale > FLOOR && this.canScale()) {
         this.trial = { kind: 'scale', pace, scale: this.scale };
         this.scale = Math.max(FLOOR, this.scale * STEP);
         return this.change('scale');

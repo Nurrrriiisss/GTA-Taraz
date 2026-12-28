@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Governor } from './governor';
 import { FrameLog } from './overlay';
 import { BUDGET, lowerLevel, ORDER, readChoice, resolveLevel, TIERS, type Level, type Tier } from './quality';
 import { compose, crowdsOf, ITEMS, Limiter, parse, readSettings, show, writeSettings, type Settings } from './settings';
@@ -143,4 +144,66 @@ test('the panel tells the truth about uneven frames', () => {
   assert.equal(log.count, 3600);
   assert.ok(Math.abs(log.read().low - 60) < 0.1);
   assert.deepEqual([...log.last(2)].map(Math.round), [17, 17]);
+});
+
+/** Feeds a governor with the pace of an imagined machine for some seconds and lists its orders. */
+function drive(g: Governor, seconds: number, pace: () => number) {
+  const orders: string[] = [];
+  for (let t = 0; t < seconds; ) {
+    const dt = pace();
+    t += dt;
+    const o = g.frame(dt);
+    if (o) orders.push(o === 'scale' ? `scale ${g.scale.toFixed(2)}` : o);
+  }
+  return orders;
+}
+test('a slow graphics card gets fewer pixels first, and a lower preset only after that', () => {
+  let level = 3;
+  const g: Governor = new Governor(() => level > 0),
+    // A quarter of the time does not depend on the pixels.
+    ms = () => (6 + 24 * g.scale * g.scale * (0.4 + level * 0.2)) / 1000,
+    orders: string[] = [];
+  for (let i = 0; i < 40; i++)
+    for (const o of drive(g, 1, ms)) {
+      orders.push(o);
+      if (o === 'lower') level--;
+      if (o === 'raise') level++;
+    }
+  assert.match(orders[0], /^scale 0\.85/);
+  assert.ok(1 / ms() > 54, `${1 / ms()} after ${orders}`);
+  // Once it is fast enough nothing changes any more, except for a careful try after a long time.
+  assert.ok(drive(g, 9, ms).length <= 1);
+});
+test('a screen that is locked to 30 loses no quality for nothing', () => {
+  const g = new Governor(() => true);
+  drive(g, 30, () => 1 / 30);
+  assert.equal(g.scale, 1);
+  assert.deepEqual(drive(g, 60, () => 1 / 30), []);
+});
+test('single slow frames change nothing', () => {
+  const g = new Governor(() => true);
+  let n = 0;
+  assert.deepEqual(drive(g, 60, () => (++n % 90 === 0 ? 0.05 : 1 / 60)), []);
+  // Nor does a tab that was hidden for a while.
+  assert.equal(g.frame(8), null);
+});
+test('the governor keeps to what the player has set', () => {
+  // The resolution must not change, so only the preset is left.
+  const fixed = new Governor(
+    () => true,
+    () => false
+  );
+  assert.equal(drive(fixed, 6, () => 1 / 35)[0], 'lower');
+  assert.equal(fixed.scale, 1);
+  // Neither may change.
+  const none = new Governor(
+    () => false,
+    () => false
+  );
+  assert.deepEqual(drive(none, 30, () => 1 / 20), []);
+  // Thirty frames were asked for, and thirty is what there is.
+  const calm = new Governor(() => true);
+  calm.goal = 30;
+  assert.deepEqual(drive(calm, 30, () => 1 / 30), []);
+  assert.match(drive(calm, 6, () => 1 / 20)[0], /^scale/);
 });

@@ -105,6 +105,8 @@ function columnsOf(mesh: T.Mesh): Columns {
 
 export class Solids {
   private list: Solid[] = [];
+  /** Triangles that all rays so far were tested against. */
+  tested = 0;
   /** Which way the surface looks that the last ray has hit, in the world. */
   readonly normal = new T.Vector3();
 
@@ -215,6 +217,7 @@ export class Solids {
   }
   /** The test of T.Ray without vectors. Leaves the side of the triangle in `_own`. */
   private triangle(g: T.BufferGeometry, i: number, from: T.Vector3, way: T.Vector3, both: boolean, far: number): number {
+    this.tested++;
     const p = g.attributes.position.array,
       index = g.index?.array,
       a = (index ? index[i * 3] : i * 3) * 3,

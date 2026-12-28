@@ -159,7 +159,10 @@ export class TarazWorldEngine {
   private limiter = new Limiter();
   /** Milliseconds that the processor works on a frame, smoothed. */
   private cpu = 0;
-  private governor = new Governor(() => this.choice === 'auto' && lowerLevel(this.level) !== null);
+  private governor = new Governor(
+    () => this.choice === 'auto' && lowerLevel(this.level) !== null,
+    () => this.settings.dynamic !== false
+  );
   /** The level before the last step down, in case it has to be undone. */
   private before: Level | null = null;
 
@@ -803,8 +806,9 @@ export class TarazWorldEngine {
   }
   /** Hold 60 frames a second: fewer pixels first, a lower tier next. See render/governor.ts. */
   private keepPace(frame: number): void {
+    if (this.isSoftwareGl) return;
     // A limit set by hand is not slowness.
-    if (this.isSoftwareGl || this.settings.dynamic === false || (this.settings.fps && this.settings.fps < 58)) return;
+    this.governor.goal = Math.min(60, this.settings.fps || 60);
     const order = this.governor.frame(frame);
     if (order === 'scale') this.stage.post.setScale(this.share);
     else if (order === 'lower') {

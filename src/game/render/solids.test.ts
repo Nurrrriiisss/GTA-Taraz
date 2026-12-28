@@ -40,7 +40,7 @@ function town() {
   return root;
 }
 
-test('a ray meets the same wall as with the ray caster of three.js, far more quickly', () => {
+test('a ray meets the same wall as with the ray caster of three.js', () => {
   const root = town(),
     solids = new Solids(),
     slow = new T.Raycaster(),
@@ -55,18 +55,12 @@ test('a ray meets the same wall as with the ray caster of three.js, far more qui
     if (i % 97 === 0) way.set(0, -1, 0);
     return { from: new T.Vector3((r() - 0.5) * 200, r() * 14, (r() - 0.5) * 200), way: way.normalize(), far: 2 + r() * 60 };
   });
-  let hits = 0,
-    a = 0,
-    b = 0;
+  let hits = 0;
   for (const { from, way, far } of rays) {
-    let t = performance.now();
     const own = solids.cast(from, way, far);
-    a += performance.now() - t;
     slow.set(from, way);
     slow.far = far;
-    t = performance.now();
     const hit = slow.intersectObjects(root.children, false)[0];
-    b += performance.now() - t;
     assert.equal(own < Infinity, !!hit, `${from.toArray()} ${way.toArray()} ${far}: ${own} and ${hit?.distance}`);
     if (!hit) continue;
     hits++;
@@ -80,7 +74,24 @@ test('a ray meets the same wall as with the ray caster of three.js, far more qui
     assert.ok(n.transformDirection(hit.object.matrixWorld).dot(solids.normal) > 0.999 || own < 1e-6);
   }
   assert.ok(hits > 900, `${hits}`);
-  assert.ok(a < b / 4, `${a.toFixed(1)} ms and ${b.toFixed(1)} ms`);
+});
+test('beside a house with fifteen thousand triangles a ray only looks at those next to it', () => {
+  const solids = new Solids(),
+    house = new T.Mesh(new T.BoxGeometry(60, 17, 20, 60, 34, 20).translate(0, 8.5, 0).toNonIndexed(), new T.MeshBasicMaterial()),
+    all = house.geometry.attributes.position.count / 3,
+    r = dice(5),
+    n = 500;
+  assert.ok(all > 15000);
+  solids.add(house);
+  let hits = 0;
+  for (let i = 0; i < n; i++) {
+    // Along the pavement, like the camera behind a driver.
+    const from = new T.Vector3((r() - 0.5) * 80, 1.5 + r() * 2, 10.3 + r() * 8),
+      way = new T.Vector3(r() - 0.5, r() * 0.4, r() - 0.6).normalize();
+    if (solids.cast(from, way, 10) < Infinity) hits++;
+  }
+  assert.ok(hits > n * 0.2, `${hits}`);
+  assert.ok(solids.tested / n < all * 0.03, `${(solids.tested / n).toFixed(0)} of ${all}`);
 });
 test('no walls, no hits', () => {
   const solids = new Solids();

@@ -49,6 +49,7 @@ type Props = {
   onGraphics: (choice: Choice) => void;
   setting: (id: Item) => string;
   onSetting: (id: Item, value: string) => void;
+  onBenchmark: () => void;
 };
 const LEVELS: Record<Choice, string> = {
   auto: 'Авто',
@@ -297,6 +298,10 @@ function Options(p: Props) {
             Сбросить
           </button>
           <p>F3 в игре показывает кадры в секунду, время процессора и видеокарты и память.</p>
+          <button data-testid="btn-bench" onClick={p.onBenchmark}>
+            Замер скорости
+          </button>
+          <p>Девять сцен за полторы минуты: поток, погоня, аварии, взрывы. Потом таблица с кадрами в секунду. Прогресс сохранится.</p>
         </details>
       </div>
       <div>

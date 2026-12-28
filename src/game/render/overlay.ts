@@ -55,6 +55,15 @@ export class GpuClock {
   private open = false;
   /** Milliseconds, smoothed. Null until there is an answer, or when there will never be one. */
   ms: number | null = null;
+  private sum = 0;
+  private n = 0;
+  /** The average since `restart`. */
+  get mean(): number | null {
+    return this.n ? this.sum / this.n : null;
+  }
+  restart() {
+    this.sum = this.n = 0;
+  }
   constructor(renderer: T.WebGLRenderer) {
     this.gl = renderer.getContext() as WebGL2RenderingContext;
     this.ext = this.gl.getExtension('EXT_disjoint_timer_query_webgl2');
@@ -83,7 +92,10 @@ export class GpuClock {
       const q = this.asked.shift()!,
         ms = Number(gl.getQueryParameter(q, gl.QUERY_RESULT)) / 1e6;
       this.spare.push(q);
-      if (!spoiled && ms > 0) this.ms = this.ms === null ? ms : this.ms * 0.85 + ms * 0.15;
+      if (spoiled || ms <= 0) continue;
+      this.ms = this.ms === null ? ms : this.ms * 0.85 + ms * 0.15;
+      this.sum += ms;
+      this.n++;
     }
   }
   dispose() {
@@ -152,7 +164,7 @@ export interface Reading {
   meshes: number;
   chunks: [near: number, all: number, copies: number];
   people: [near: number, crowd: number];
-  cars: [shown: number, all: number, bent: number];
+  cars: [shown: number, all: number, own: number];
   bodies: [awake: number, all: number];
   particles: number;
   /** Bytes, estimated. */
@@ -216,7 +228,7 @@ export class Overlay {
         ['Active meshes', n(r.meshes)],
         ['Active chunks', `${r.chunks[0]} / ${r.chunks[1]}, ${n(r.chunks[2])} objects`],
         ['NPCs', `${r.people[0]} near, ${n(r.people[1])} in the crowd`],
-        ['Vehicles', `${r.cars[0]} shown / ${r.cars[1]}, ${r.cars[2]} bent`],
+        ['Vehicles', `${r.cars[0]} shown / ${r.cars[1]}, ${r.cars[2]} with own model`],
         ['Physics bodies', `${r.bodies[0]} awake / ${r.bodies[1]}`],
         ['Particles', n(r.particles)],
         ['JS memory', heap ? n(heap.usedJSHeapSize / 1048576) + ' MB' : 'not told by the browser'],

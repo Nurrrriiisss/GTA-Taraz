@@ -47,6 +47,7 @@ import { doorAt } from './motion/driving';
 import { PlayerMotion, WHEEL_TURNS } from './motion/player';
 import { FleetView, type CarScene } from './cars/fleetView';
 import { Chores } from './chores';
+import { Benchmark, showReport } from './bench';
 import { rehearsal } from './rehearsal';
 import { dressBones } from './motion/skin';
 import { Crowd } from './crowd';
@@ -768,7 +769,8 @@ export class TarazWorldEngine {
   }
   /** Hold 60 frames a second: fewer pixels first, a lower tier next. See render/governor.ts. */
   private keepPace(frame: number): void {
-    if (this.isSoftwareGl) return;
+    // While it is measured the picture must not change.
+    if (this.isSoftwareGl || this.bench) return;
     // A limit set by hand is not slowness.
     this.governor.goal = Math.min(60, this.settings.fps || 60);
     const order = this.governor.frame(frame);
@@ -802,7 +804,7 @@ export class TarazWorldEngine {
     }
     this.audio.unlock();
     this.radio.gesture();
-    if (this.mapOpen || this.sim.phase !== 'playing' || this.sim.street.market.menu) return;
+    if (this.bench || this.mapOpen || this.sim.phase !== 'playing' || this.sim.street.market.menu) return;
     // macOS never reports the release of a key pressed together with Command.
     if (e.metaKey) return;
     const code = e.code;
@@ -1182,6 +1184,65 @@ export class TarazWorldEngine {
     else if (action === 'style' && !this.mapOpen && !getPlayerVehicle(this.sim)) cycleStyle(this.sim);
   }
 
+  // ---- The measuring drive, see bench.ts
+  private bench: Benchmark | null = null;
+  private line: HTMLElement | null = null;
+  /** Plays nine scenes and shows what they cost on this computer. The progress is saved before. */
+  public startBenchmark(): void {
+    if (this.progressed) saveSafehouseProgress(this.sim);
+    this.restartGame(true);
+    // From here on nothing may be written over it.
+    this.progressed = false;
+    this.governor.reset();
+    this.stage.post.setScale(this.settings.resolution ?? 1);
+    const { width, height } = this.stage.post.resolution,
+      about = `${this.gpu || 'видеокарта не названа'} · ${width} × ${height} · ${LEVEL_NAMES[this.level]}${Object.keys(this.settings).length ? ', изменено вручную' : ''}`,
+      engine = this;
+    this.bench = new Benchmark(
+      {
+        get sim() {
+          return engine.sim;
+        },
+        keys: (...codes) => {
+          this.heldKeys.clear();
+          for (const c of codes) this.heldKeys.add(c);
+        },
+        aim: (on, fire) => {
+          this.aimHeld = on;
+          this.fireHeld = fire;
+        },
+        look: (turn) => (this.chase.orbitYaw = turn),
+        cut: () => {
+          this.snapCamera();
+          this.stage.jumped();
+          this.vfx.clear();
+        },
+      },
+      this.overlay.gpu,
+      () => {
+        const rows = this.bench?.rows ?? [];
+        this.endBenchmark(true);
+        showReport(rows, about);
+      }
+    );
+  }
+  private endBenchmark(leave: boolean): void {
+    if (!this.bench) return;
+    if (!this.bench.over) this.bench.stop();
+    this.bench = null;
+    this.line?.remove();
+    this.line = null;
+    if (leave) this.restartGame(false);
+  }
+  private caption(): void {
+    if (!this.bench) return;
+    if (!this.line) {
+      this.line = Object.assign(document.createElement('output'), { className: 'perf-line' });
+      document.body.append(this.line);
+    }
+    if (this.line.textContent !== this.bench.title) this.line.textContent = this.bench.title;
+  }
+
   public saveGame(): boolean {
     const ok = saveSafehouseProgress(this.sim);
     if (ok) {
@@ -1232,6 +1293,7 @@ export class TarazWorldEngine {
   // Progress is written after every milestone. A visit without one never touches the save.
   private progressed = false;
   private autosave(): void {
+    if (this.bench) return;
     if (this.sim.phase !== 'playing' && this.sim.phase !== 'paused' && this.sim.phase !== 'gameover') return;
     this.progressed = true;
     saveSafehouseProgress(this.sim);
@@ -1340,6 +1402,8 @@ export class TarazWorldEngine {
   }
 
   public setPhase(nextPhase: GamePhase): void {
+    // A pause calls the measuring drive off.
+    if (this.bench && nextPhase !== 'playing') return this.endBenchmark(true);
     this.audio.unlock();
     const resume = this.sim.phase === 'paused';
     this.sim.phase = nextPhase;
@@ -1587,6 +1651,7 @@ export class TarazWorldEngine {
       }
     } else {
       const prevPhase = this.sim.phase;
+      this.bench?.step(dt);
       const input = this.readInputState();
       if (this.sim.phase === 'playing') {
         this.crowd.activate(this.sim);
@@ -1797,10 +1862,17 @@ export class TarazWorldEngine {
       }
     }
 
-    if (this.overlay.open) this.overlay.gpu.begin();
+    const { gpu } = this.overlay;
+    if (this.bench) gpu.poll();
+    if (this.overlay.open || this.bench) gpu.begin();
     this.drawScene();
-    this.overlay.gpu.end();
-    this.cpu += (performance.now() - now - this.cpu) * 0.1;
+    gpu.end();
+    const cpu = performance.now() - now;
+    this.cpu += (cpu - this.cpu) * 0.1;
+    if (this.bench) {
+      this.bench.note(rawDt * 1000, cpu, this.stage.calls, this.stage.triangles);
+      this.caption();
+    }
     if (this.chores.waiting) this.chores.step(this.sim.phase === 'playing' ? 1.5 : 6);
     this.scheduleNextFrame();
   };
@@ -1830,6 +1902,7 @@ export class TarazWorldEngine {
     this.audio.dispose();
     this.textures.dispose();
     this.stage.dispose();
+    this.endBenchmark(false);
     this.overlay.dispose();
 
     this.scene.traverse((obj) => {

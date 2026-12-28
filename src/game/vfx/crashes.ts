@@ -234,7 +234,7 @@ export class Crashes {
       speed = Math.hypot(c.vx, c.vz);
     this.hear(this.hiss, at.x, at.y, at.z, power * 0.8, 0.9 + 0.3 * power, far);
     if (near <= 0) return;
-    let due = (this.drip.get(c.id) ?? 0) + dt * 20 * power * near * v.budget.load * Math.max(0.5, v.preset.density);
+    let due = (this.drip.get(c.id) ?? 0) + dt * 20 * power * near * v.budget.load * v.budget.engine() * Math.max(0.5, v.preset.density);
     while (due > 1) {
       due--;
       const side = rnd(0.62) * at.size;

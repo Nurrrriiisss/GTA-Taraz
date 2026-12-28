@@ -26,7 +26,7 @@ A rocket in the river throws up a column of water. An explosion next to a house 
 | Above 50 km/h | Thin, stretched exhaust and shimmering air |
 | Sports cars and the motorbike | Now and then a blue and orange flame with a bang, sparks and light. The same with engine stage 2 |
 | Nitro | Blue flames |
-| Health below 72, 50, 30, 14 % | Steam, grey smoke, black smoke with sparks, engine on fire |
+| Health or engine below 72, 50, 30, 14 % | Steam, grey smoke, black smoke with sparks, engine on fire. After a pile-up all engines together smoke as much as five |
 | Tyres that slide | White smoke and lasting skid marks. **W** and **Space** together make a burnout |
 | Earth, rain, snow | Dust and clods, a veil of water, powder |
 
@@ -41,7 +41,9 @@ A rocket in the river throws up a column of water. An explosion next to a house 
 | Earth, grass | A burst of dirt |
 | Water | A splash and rings |
 
-**The rest.** Sparks and glass in a crash, dust under running feet and hard landings, threads of sand in a dust storm, motes in low sun, paint mist, jetpack flames.
+**Crashes** (`crashes.ts`) follow the bent metal: sparks along the wall, chips of paint, crumbs of glass, steam from a torn radiator, parts that clatter down the street. See [DAMAGE.md](DAMAGE.md).
+
+**The rest.** Dust under running feet and hard landings, threads of sand in a dust storm, motes in low sun, paint mist, jetpack flames.
 
 **Sound** (`src/game/sound/`). Every noise has a place. It comes from its side, gets quieter and duller with distance, arrives late from far away, is muffled behind a house, and is answered by the street, the open steppe or the walls of a hall. The engine is two loops that follow the revs.
 
@@ -80,7 +82,7 @@ The table is `presets.ts`. Choose the level under **Esc → Параметры �
 | --- | --- |
 | `manager.ts`, `presets.ts`, `budget.ts` | The manager, the four levels, the budget |
 | `looks.ts` | Every kind of particle, all numbers in one place |
-| `explosions.ts`, `fires.ts`, `traffic.ts`, `guns.ts`, `surroundings.ts` | When and where effects appear |
+| `explosions.ts`, `fires.ts`, `traffic.ts`, `guns.ts`, `crashes.ts`, `surroundings.ts` | When and where effects appear |
 | `billows.ts`, `streaks.ts`, `haze.ts` | Fire and smoke, sparks and drops, bent air. One draw call each |
 | `pool.ts`, `drift.ts`, `wind.ts` | Places for particles, how they fly, the wind |
 | `light.ts`, `lamps.ts` | Light on smoke, light from fire |

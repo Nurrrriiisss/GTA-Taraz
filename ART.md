@@ -44,20 +44,23 @@ Hours, colours, light power, exposure and haze are one table in `src/game/render
 | File | Job |
 | --- | --- |
 | `stage.ts` | Lights, sky, shadows, reflections and the lens. The game moves things, sets the hour and calls `draw()` |
-| `palette.ts` | The five colours and the look of every hour |
-| `quality.ts`, `governor.ts` | Low, medium, high and ultra tiers, frame budget, and the control that holds 60 frames a second |
+| `palette.ts` | The look of every hour |
+| `quality.ts`, `settings.ts`, `governor.ts` | Low, medium, high and ultra tiers, the single settings on top of them, frame budget, and the control that holds 60 frames a second |
 | `atmosphere.ts` | Rain, puddles, snow, lamp light, rim light and scattering on every lit material |
 | `bake.ts`, `surfaces.ts` | Relief maps painted at start, and the ground, streets, river and stone made of them |
 | `land.ts` | Map of paving, greenery, lamp light and roofs, painted once from the street data |
-| `districts.ts`, `farcity.ts` | The city in squares of 256 m, and its simple copy out to the haze |
+| `districts.ts`, `stock.ts`, `farcity.ts` | The city in squares of 256 m, the list of all copies of each thing in it, and its simple copy out to the haze |
+| `solids.ts` | Walls in columns, for the camera and for bullets |
 | `facades.ts` | Panel, brick and plaster blocks, village houses, rooms behind the windows |
 | `greenery.ts` | Elms, pyramid poplars, grass around the camera |
-| `shadows.ts`, `mirror.ts` | Sun shadows in three rings, and the mirrored city |
-| `sky.ts`, `mountains.ts` | Clouds and their shade, sun, moon, stars, the snowy Alatau |
-| `fuse.ts` | Merges the parts of a car into one mesh |
+| `shadows.ts`, `depth.ts`, `mirror.ts`, `glimpse.ts` | Sun shadows in three rings, and the mirrored city, drawn only while a bit of the river can be seen |
+| `sky.ts`, `mountains.ts` | Clouds and their shade, sun, moon, stars, the snowy Alatau, and the reflections of all that |
+| `fuse.ts` | Merges the parts of a figure or a landmark into few meshes |
 | `effects.ts` | The mission beacons. Fire, smoke and sparks are in `../vfx`, see [EFFECTS.md](EFFECTS.md) |
 | `post.ts` | Contact shade, fog, the layer of fire and smoke, bent air, bloom, depth of field, film curve, colour grade |
-| `meter.ts` | Frame meter |
+| `overlay.ts` | The panel behind F3 |
+
+Vehicles are drawn by `src/game/cars/`, see [DAMAGE.md](DAMAGE.md).
 
 `atmosphere.ts` extends the shader chunks of Three.js, so a new model gets rain, snow and lamp light without any setup. Rim light, scattering and the other traits are switched on by a define, listed at the top of the file. It relies on Three.js 0.187. Check it after an upgrade.
 
@@ -75,23 +78,22 @@ Target: 60 frames a second, 16.7 ms.
 | Edge smoothing | filter | filter | 4× multisampling | 4× multisampling |
 | Full detail to | 230 m | 300 m | 400 m | 480 m |
 | Simple city to | 1 100 m | 1 600 m | 2 400 m | 2 800 m |
-| Balconies and chimneys to | 90 m | 150 m | 260 m | 320 m |
-| Leafy trees to, then plain crowns | 45 m | 90 m | 150 m | 200 m |
+| Balconies and chimneys to | 130 m | 220 m | 340 m | 480 m |
+| Leafy trees to, then plain crowns | 90 m | 160 m | 260 m | 360 m |
+| Cars: full model / middle model / last seen | 24 / 75 / 260 m | 34 / 100 / 310 m | 48 / 140 / 340 m | 75 / 210 / 420 m |
+| Cars in the streets around | 12 | 16 | 18 | 24 |
+| Passers-by | half | three quarters | all | all |
 | Grass tufts | 0 | 5 000 | 14 000 | 20 000 |
 | Full figures among the passers-by, up to | 6 within 11 m | 10 within 17 m | 14 within 24 m | 18 within 30 m |
 | Pixels shaded, at most | 1.25 M | 1.75 M | 3.7 M | 6.2 M |
 
 What the effects may cost at each level is listed in [EFFECTS.md](EFFECTS.md). Ultra is for strong graphics cards. «Авто» never picks it.
 
-- **Budget per frame:** 700 draw calls and 1.5 million triangles, shadows and reflections included.
-- **Batching.** A district is one draw call per material. People and cars are one skinned mesh per material. Everybody further away is two draw calls together: their poses come from a texture that is filmed at start. The train is 24 meshes.
-- **Culling.** Districts and landmarks leave the frame by frustum and by distance. The simple city takes over where full detail ends, and the haze hides its edge.
-- **Order.** The ground is drawn after everything that stands on it, so hidden ground costs nothing.
-- **Cached.** The far shadow map, the cloud shade and the sky reflections are redrawn only when the light or the player has moved.
-- **Adaptive.** On «Авто», the game lowers the resolution in steps when it drops below 55 frames a second, then moves down one tier. A step that does not help is undone.
-- **No stutter.** Shaders compile in the background behind the loading screen.
-- **Settings.** Esc → Параметры → Графика. `?gfx=low`, `medium`, `high` or `ultra` forces a tier for one visit.
-- **Frame meter.** Add `?stats` to the address. Values over budget turn red.
+- **Budget per frame:** 700 draw calls and 1.5 million triangles, shadows and reflections included. High takes 100 to 200 calls and 0.3 to 0.7 million triangles.
+- **Settings.** Esc → Параметры → Графика, and fifteen single items below. `?gfx=low`, `medium`, `high` or `ultra` forces a tier for one visit.
+- **F3** or `?stats` shows the panel with measured numbers. Values over budget turn red.
+
+How the city is batched, culled, streamed and kept free of stutter, with all measurements: [PERFORMANCE.md](PERFORMANCE.md).
 
 ## Asset manifest
 

@@ -255,7 +255,7 @@ export class Traffic {
       s = Math.sin(car.yaw),
       c = Math.cos(car.yaw);
     if (car.burn === undefined) {
-      r.hood += dt * rate * near * v.budget.load * Math.max(0.5, v.preset.density);
+      r.hood += dt * rate * near * v.budget.load * v.budget.engine() * Math.max(0.5, v.preset.density);
       while (r.hood > 1) {
         r.hood--;
         const side = (Math.random() - 0.5) * 0.9 * at.size,

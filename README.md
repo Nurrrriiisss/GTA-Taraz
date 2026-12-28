@@ -3,7 +3,7 @@
 
 ![Weapons, crew wars, shops, bikes, parachute and weather](screenshots/features.jpg)
 
-[Русская версия](README-RU.md) · [How the map matches the real city](MAP.md) · [Graphics and art direction](ART.md) · [How people move](MOTION.md) · [Fire, smoke and shots](EFFECTS.md)
+[Русская версия](README-RU.md) · [How the map matches the real city](MAP.md) · [Graphics and art direction](ART.md) · [How people move](MOTION.md) · [Fire, smoke and shots](EFFECTS.md) · [Crashes and damage](DAMAGE.md) · [Performance](PERFORMANCE.md)
 
 ## Play
 
@@ -24,7 +24,9 @@ npm run release   # one-file game in dist/Taraz-Explorer.html
 
 ![Before on the left, after on the right](screenshots/graphics.jpg)
 
-The game picks a quality tier for your GPU. If frames get slow it first draws fewer pixels, then lowers the tier. Change it under **Esc → Параметры → Графика**. Effects, colours, modules, performance budgets and the asset manifest are in [ART.md](ART.md).
+The game picks a quality tier for your GPU. If frames get slow it first draws fewer pixels, then lowers the tier. Change it under **Esc → Параметры → Графика**. Below the four levels, **Подробные настройки** changes fifteen items one by one: resolution, shadows, view distance, textures, edges, plants, traffic, passers-by, particles, reflections, post-processing, damage and a frame limit. Effects, colours, modules and the asset manifest are in [ART.md](ART.md).
+
+**F3** shows frames per second, the slowest hundredth of them, processor and graphics card times, draw calls, memory and more. What was slow, what was done about it and the measurements are in [PERFORMANCE.md](PERFORMANCE.md).
 
 ## Move
 
@@ -46,6 +48,12 @@ Nurislam has weight. He needs a moment to reach full speed and a few steps to st
 ![Explosion, fire in the river, burnout, backfire, muzzle flash, bullets on a car, spray in the rain, engine on fire](screenshots/effects.jpg)
 
 Explosions play in four stages, from the flash to a wreck that burns for twenty seconds and leaves the road black. Exhaust follows the revs, sports cars spit fire between gears, and a damaged engine steams, smokes and finally burns. Hold **W** and **Space** for a burnout. Bullets answer by material: sparks from metal, cracks in glass, splinters from wood, rings on water. Every sound comes from its place and echoes off the houses. The four levels **Low**, **Medium**, **High** and **Ultra** are under **Esc → Параметры → Графика**. How it works and how to add effects is in [EFFECTS.md](EFFECTS.md).
+
+## Crashes
+
+![Crushed corner, a pole, a door torn off, a crushed tail, a dented roof, a hood up in steam, a lost wheel, a bus](screenshots/damage.jpg)
+
+Metal bends where it was struck, as deep as the energy of the crash reaches, and stays that way. A pole leaves a narrow notch, a wall a flat nose. Bumpers hang and drag sparks, hoods fly up, doors stick in their frames or come off, windscreens crack, side windows burst. A torn radiator steams until the engine gets too hot, a bent wheel pulls to its side, a flat tyre slides, and a car can lose a wheel or its engine for good. Traffic, police and parked cars take damage by the same rules. The workshop repairs everything. How it works is in [DAMAGE.md](DAMAGE.md).
 
 ## Drive Route 08
 
@@ -193,7 +201,7 @@ Progress is saved after every contract, side job, stunt and Silk token, and when
 
 ## Traffic
 
-Eighteen cars circulate around the player on the real street graph. They keep right, brake for people and cars, sound the horn and drive around a blocked lane. Tune this in `src/game/traffic.ts`. Cars are solid on foot and hurt at speed.
+Up to 24 cars circulate around the player on the real street graph, 18 at the High level. They keep right, brake for people and cars, sound the horn and drive around a blocked lane. Tune this in `src/game/traffic.ts`. Cars are solid on foot and hurt at speed.
 
 ## Phones and tablets
 
@@ -226,6 +234,6 @@ The opening is integrated into the main engine. The Canvas animation and caption
 - `src/game/vehiclePhysics.ts` shares the same arrival pose for completion and skip.
 - `src/game/TarazWorldEngine.ts` moves the camera, animates the two characters and hands control to the player.
 - `src/game/audio.ts` decodes the intro music once: `arrival.mp3` if you add one, otherwise Steppe Riders. The music runs continuously from the start of the recording and fades from 62.12 s until control returns at 64 s. Replace it with a 64-second clip you can use before rebuilding if you want a different cue.
-- `src/game/radio.ts` runs Taraz FM. `soundtrack.ts` unpacks the built-in songs and `musicLibrary.ts` keeps added MP3s.
+- `src/game/radio.ts` runs Taraz FM. `soundtrack.ts` knows the built-in songs and `musicLibrary.ts` keeps added MP3s. On a web server songs and pictures are files of their own that load when they are needed. `scripts/offline.mjs` packs them into the single page.
 
 The game is based on [Taraz Explorer](https://github.com/Nurrrriiisss/Taraz-Explorer). See [MAP.md](MAP.md) for map credits and regeneration. The pause slideshow contains personal portraits. Keep that in mind before sharing the build publicly.

@@ -356,6 +356,7 @@ export default function App() {
           onGraphics={(choice) => engineRef.current!.setGraphics(choice)}
           setting={(id) => engineRef.current!.setting(id)}
           onSetting={(id, value) => engineRef.current!.setSetting(id, value)}
+          onBenchmark={() => engineRef.current!.startBenchmark()}
           onResume={handleResume}
           onRestart={handleRestart}
           onTitle={handleReturnToTitle}

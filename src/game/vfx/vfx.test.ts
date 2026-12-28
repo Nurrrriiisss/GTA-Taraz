@@ -270,3 +270,18 @@ test('the wind wanders and gusts, and blows hard in a dust storm', () => {
   w.update(10, { ...calm, kind: 'dust', amount: 1 });
   assert.ok(Math.hypot(w.x, w.z) > 5);
 });
+test('ten smoking engines share what five would make, and one alone gets all of it', () => {
+  const b = new Budget(),
+    frame = (n: number) => {
+      let sum = 0;
+      for (let i = 0; i < n; i++) sum += b.engine();
+      b.update(1 / 60, 0, 10, 0, 1 / 60);
+      return sum;
+    };
+  frame(1);
+  assert.equal(frame(1), 1);
+  frame(10);
+  assert.ok(Math.abs(frame(10) - 5) < 1e-9);
+  frame(3);
+  assert.equal(frame(3), 3);
+});

@@ -176,8 +176,7 @@ export class Stage {
     return done;
   }
   private reflectSky() {
-    const sky = this.probe.update(`${Math.round(this.hours * 4)}/${Math.round(this.storm * 4)}`, this.look);
-    if (sky) this.scene.environment = sky;
+    this.scene.environment = this.probe.update(this.hours, this.storm, this.look);
   }
   /** The wide shadow map belongs to another place. Call after a jump. */
   jumped() {

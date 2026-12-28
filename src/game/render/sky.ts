@@ -205,61 +205,154 @@ export class CloudShade {
   }
 }
 
-/** Reflections come from the real sky and are refreshed when the light has visibly moved. */
+/** What is used from the inside of T.PMREMGenerator, which makes the blurred copies for rough surfaces. */
+interface Filter {
+  _cubeSize: number;
+  _allocateTarget(): T.WebGLCubeRenderTarget;
+  _getSourceTarget(depth: boolean): T.WebGLCubeRenderTarget;
+  _renderCube(target: T.WebGLCubeRenderTarget, lod: number, material: T.ShaderMaterial): void;
+  _blur(target: T.WebGLCubeRenderTarget, sigma: number): void;
+  _applyPMREM(target: T.WebGLCubeRenderTarget): void;
+}
+/** Edge of the cube in texels, and by how much it is blurred: more than a texel, so more would not show. */
+const FACE = 128,
+  BLUR = 0.03,
+  SIDES = [0, 1, 2, 3, 4, 5];
+
+/**
+ * Reflections come from the real sky and follow the light. To paint them takes the graphics card as
+ * long as a whole picture, so it is done in small steps, one side of a cube in every frame. Each goes
+ * straight into the map in use: what is reflected changes as gently as the sky itself.
+ */
 export class SkyProbe {
   private pmrem: T.PMREMGenerator;
+  private filter: Filter;
   private scene = new T.Scene();
-  private target: T.WebGLRenderTarget | null = null;
-  private last = '';
+  private box = new T.Mesh(new T.BoxGeometry(5, 5, 5));
+  private map: T.WebGLCubeRenderTarget;
+  private source: T.WebGLCubeRenderTarget;
+  /** Six cameras for the sky, and six for the box on which the copies are made. */
+  private eyes: T.CubeCamera;
+  private lens: T.CubeCamera;
+  private steps: (() => void)[] = [];
+  private hours = NaN;
+  private storm = 0;
+  private key = '';
   private ground: T.Mesh<T.CircleGeometry, T.MeshBasicMaterial>;
   constructor(
     private renderer: T.WebGLRenderer,
     private sky: SilkSky
   ) {
     this.pmrem = new T.PMREMGenerator(renderer);
+    this.filter = this.pmrem as unknown as Filter;
+    this.filter._cubeSize = FACE;
+    this.map = this.filter._allocateTarget();
+    this.source = this.filter._getSourceTarget(true);
+    this.eyes = new T.CubeCamera(1, 5000, this.source);
+    this.lens = new T.CubeCamera(1, 10, this.source);
+    for (const c of [this.eyes, this.lens]) {
+      c.coordinateSystem = renderer.coordinateSystem;
+      c.updateCoordinateSystem();
+      c.updateMatrixWorld();
+    }
     this.ground = new T.Mesh(
       new T.CircleGeometry(1900, 20).rotateX(-Math.PI / 2),
       new T.MeshBasicMaterial({ fog: false })
     );
     this.ground.position.y = -30;
+    const twin = new T.Mesh(sky.geometry, sky.material);
+    twin.frustumCulled = false;
+    this.scene.background = new T.Color(0);
+    this.scene.add(twin, this.ground);
   }
-  /** Compile the sky as it is drawn here, without waiting for the result. */
+  /** Compile everything that is needed here, without waiting for the result. */
   start() {
-    const home = this.sky.parent,
-      target = new T.WebGLRenderTarget(4, 4);
-    this.scene.add(this.sky, this.ground);
-    this.renderer.setRenderTarget(target);
-    this.renderer.compile(this.scene, new T.PerspectiveCamera());
-    this.renderer.setRenderTarget(null);
-    home?.add(this.sky);
-    target.dispose();
+    const r = this.renderer,
+      materials = new Set<T.ShaderMaterial>();
+    this.record((_target, _lod, material) => materials.add(material));
+    r.setRenderTarget(this.source);
+    r.compile(this.scene, this.eyes.children[0] as T.Camera);
+    for (const m of materials) {
+      this.box.material = m;
+      r.compile(this.box, this.lens.children[0] as T.Camera);
+    }
+    r.setRenderTarget(null);
   }
-  /** Paint the reflections again at the next chance. */
+  /** Paint the reflections again at the next chance, all at once. */
   forget() {
-    this.last = '';
+    this.hours = NaN;
   }
-  update(key: string, look: Look): T.Texture | null {
-    if (key === this.last) return null;
-    this.last = key;
-    const home = this.sky.parent,
-      at = this.sky.position.clone();
-    this.sky.position.set(0, 0, 0);
+  /** Call in every frame. The texture is always the same. */
+  update(hours: number, storm: number, look: Look): T.Texture {
+    const key = `${Math.round(hours * 4)}/${Math.round(storm * 4)}`,
+      // Another time of the day or another place: nobody has seen the light change.
+      jump = !(Math.abs(((hours - this.hours + 36) % 24) - 12) < 0.7 && Math.abs(storm - this.storm) < 0.5);
+    if (jump || (key !== this.key && !this.steps.length)) {
+      this.key = key;
+      this.hours = hours;
+      this.storm = storm;
+      this.plan(look);
+    }
+    if (jump) for (const step of this.steps.splice(0)) step();
+    else this.steps.shift()?.();
+    return this.map.texture;
+  }
+  /** Lets three.js go through its work, but only write it down. */
+  private record(note: Filter['_renderCube']) {
+    this.filter._renderCube = note;
+    this.filter._blur(this.map, BLUR);
+    this.filter._applyPMREM(this.map);
+  }
+  private plan(look: Look) {
+    const { steps } = this;
     this.ground.material.color.setRGB(...look.ground).multiplyScalar(0.3 + 0.5 * (1 - look.night));
-    this.scene.add(this.sky, this.ground);
+    steps.length = 0;
+    for (const side of SIDES) steps.push(() => this.look(side));
+    this.record((target, lod, material) => {
+      const values = Object.entries(material.uniforms).map(([name, u]) => [name, u.value] as const),
+        sides = SIDES.map((side) => () => {
+          for (const [name, value] of values) material.uniforms[name].value = value;
+          this.copy(target, lod, material, side);
+        });
+      // The smallest ones go together.
+      if (target.width >> lod > 8) steps.push(...sides);
+      else steps.push(() => sides.forEach((f) => f()));
+    });
+  }
+  private look(side: number) {
+    const r = this.renderer,
+      { disc } = this.sky.material.uniforms,
+      clear = r.autoClear;
     // The key light already draws the highlight of the sun. Its disc would only sparkle here.
-    this.sky.material.uniforms.disc.value = 0;
-    const next = this.pmrem.fromScene(this.scene, 0.03, 1, 5000, { size: 128 });
-    this.sky.material.uniforms.disc.value = 1;
-    home?.add(this.sky);
-    this.sky.position.copy(at);
-    this.sky.updateMatrixWorld();
-    this.target?.dispose();
-    this.target = next;
-    return next.texture;
+    disc.value = 0;
+    r.autoClear = true;
+    this.draw(this.scene, this.eyes, this.source, 0, side, false);
+    r.autoClear = clear;
+    disc.value = 1;
+  }
+  private copy(target: T.WebGLCubeRenderTarget, lod: number, material: T.ShaderMaterial, side: number) {
+    this.box.material = material;
+    this.draw(this.box, this.lens, target, lod, side, side === 5);
+  }
+  private draw(what: T.Object3D, from: T.CubeCamera, target: T.WebGLCubeRenderTarget, lod: number, side: number, last: boolean) {
+    const r = this.renderer,
+      back = r.getRenderTarget(),
+      map = target.texture,
+      { generateMipmaps } = map,
+      size = target.width >> lod;
+    // The smaller copies of the source are made once, after its last side.
+    map.generateMipmaps = generateMipmaps && last;
+    target.viewport.set(0, 0, size, size);
+    r.setRenderTarget(target, side, lod);
+    r.render(what, from.children[side] as T.Camera);
+    target.viewport.set(0, 0, target.width, target.height);
+    map.generateMipmaps = generateMipmaps;
+    r.setRenderTarget(back);
   }
   dispose() {
-    this.target?.dispose();
+    this.map.dispose();
     this.pmrem.dispose();
+    this.box.geometry.dispose();
     this.ground.geometry.dispose();
     this.ground.material.dispose();
   }

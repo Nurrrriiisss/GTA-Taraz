@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
-import { GameOverModal, MissionDispatchModal, PauseModal } from './components/GameModals';
+import { fetchPosters, GameOverModal, MissionDispatchModal, PauseModal } from './components/GameModals';
 import { IntroOverlay } from './components/IntroOverlay';
 import { TarazSatelliteMap } from './components/TarazSatelliteMap';
 import { TitleScreen } from './components/TitleScreen';
@@ -62,7 +62,10 @@ export default function App() {
       return;
     }
     // The loading screen stays until the first picture is there.
-    void engine.ready.then(() => loader?.remove());
+    void engine.ready.then(() => {
+      loader?.remove();
+      setTimeout(fetchPosters, 4000);
+    });
     engineRef.current = engine;
     if (import.meta.env.DEV) (window as unknown as { __taraz?: TarazWorldEngine }).__taraz = engine;
 

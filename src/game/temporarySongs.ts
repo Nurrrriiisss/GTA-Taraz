@@ -1,3 +1,4 @@
+import { playable } from './music/unpack';
 import type { Track } from './radio';
 
 // PLACEHOLDER MUSIC, for private play-testing only. These are commercial recordings.
@@ -38,22 +39,14 @@ const files: Record<string, string> =
   import.meta.env.MODE === 'release'
     ? {}
     : import.meta.glob<string>('./music/temporary/*.mp3', {
-        query: '?inline',
+        query: '?url',
         import: 'default',
         eager: true,
       });
 const path = (id: string) => './music/temporary/' + id + '.mp3';
 
 export const temporarySongs: readonly Track[] = list.filter((t) => files[path(t.id)]);
-const urls = new Map<string, string>();
 export function temporaryUrl(id: string) {
-  const data = files[path(id)];
-  if (!data) return undefined;
-  let url = urls.get(id);
-  if (!url) {
-    const bytes = Uint8Array.from(atob(data.slice(data.indexOf(',') + 1)), (ch) => ch.charCodeAt(0));
-    url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
-    urls.set(id, url);
-  }
-  return url;
+  const url = files[path(id)];
+  return url ? playable(url) : undefined;
 }

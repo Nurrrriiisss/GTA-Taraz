@@ -26,10 +26,10 @@ import type { HudSnapshot } from '../game/types';
 import type { Radio } from '../game/radio';
 import type { Choice, Level } from '../game/render/quality';
 import { ITEMS, type Item } from '../game/render/settings';
-import portrait from './cover.webp?inline';
-import lights from './lights.webp?inline';
-import station from './station.webp?inline';
-import winter from './winter.webp?inline';
+import portrait from './cover.webp?url';
+import lights from './lights.webp?url';
+import station from './station.webp?url';
+import winter from './winter.webp?url';
 import './pause.css';
 
 type Props = {
@@ -348,6 +348,8 @@ function Options(p: Props) {
 // Use a single clip for all posters. Only image opacity changes while the
 // simulation sleeps. Keyboard navigation leaves the animation clock intact.
 const posters = [portrait, lights, station, winter];
+/** Fetches the posters in a quiet moment, so the first pause does not wait for them. */
+export const fetchPosters = () => posters.forEach((src) => (new Image().src = src));
 const PauseGallery = memo(function PauseGallery() {
   return (
     <div className="panorama">

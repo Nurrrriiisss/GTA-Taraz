@@ -1,15 +1,16 @@
 import { INTRO_LENGTH } from './introTiming';
 import { rehearse, SoundField, voiceOf } from './sound/field';
 import { IDLING, REVVING } from './sound/voices';
-import steppe from './music/steppe.mp3?inline';
+import steppe from './music/steppe.mp3?url';
+import { bytesOf } from './music/unpack';
 
 // arrival.mp3 is a clip of a commercial recording for private builds only. Release builds, and
 // copies of the source without that file, open with our own song.
 const clip: Record<string, string> =
   import.meta.env.MODE === 'release'
     ? {}
-    : import.meta.glob<string>('./arrival.mp3', { query: '?inline', import: 'default', eager: true });
-const arrivalCue = clip['./arrival.mp3'] ?? steppe;
+    : import.meta.glob<string>('./arrival.mp3', { query: '?url', import: 'default', eager: true });
+const arrivalCue = clip['./arrival.mp3'] || steppe;
 
 export class TarazAudioEngine {
   private ctx: AudioContext | null = null;
@@ -27,8 +28,7 @@ export class TarazAudioEngine {
   /** Sounds with a place in the world: shots, blasts, hits, casings. */
   field: SoundField | null = null;
 
-  // The user-supplied excerpt is bundled into the offline HTML. Decode once,
-  // then start at the current cue even on slow devices or after tab suspension.
+  // Decode once, then start at the current cue even on slow devices or after tab suspension.
   private score: Promise<AudioBuffer> | null = null;
   private playingCue: AudioBufferSourceNode | null = null;
   private cueVersion = 0;
@@ -39,10 +39,7 @@ export class TarazAudioEngine {
    */
   public prepare() {
     rehearse();
-    this.score ??= (() => {
-      const bytes = Uint8Array.from(atob(arrivalCue.split(',')[1]), (ch) => ch.charCodeAt(0));
-      return new OfflineAudioContext(2, 1, 44100).decodeAudioData(bytes.buffer);
-    })();
+    this.score ??= bytesOf(arrivalCue).then((bytes) => new OfflineAudioContext(2, 1, 44100).decodeAudioData(bytes));
     // Whoever plays the song deals with a failure. See departure().
     this.score.catch(() => {});
   }

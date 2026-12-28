@@ -1,7 +1,7 @@
 import { CheckCircle2, ShieldAlert, Trophy, X } from 'lucide-react';
 import { TARAZ_MISSIONS } from '../game/tarazMapData';
 import type { HudSnapshot } from '../game/types';
-export { PauseModal } from './PauseMenu';
+export { fetchPosters, PauseModal } from './PauseMenu';
 
 interface MissionDispatchModalProps {
   hud: HudSnapshot;

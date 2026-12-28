@@ -3,7 +3,7 @@
 import { drawSouthbound } from './southbound';
 import { type Brush, W, H, clamp, ease, glow, oval, shape, stroke, gradient, coaches } from './reelArt';
 import { TABLE, TRAIN_REVEAL } from '../game/introTiming';
-import backdrop from './astana.webp?inline';
+import backdrop from './astana.webp?url';
 
 const art = new Image();
 art.src = backdrop;

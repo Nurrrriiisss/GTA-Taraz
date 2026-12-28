@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildHudSnapshot, createInitialSimState, createVehicle, stepSimulation } from './vehiclePhysics';
-import { MELEE, STYLES, cycleStyle, resident, type Reaction } from './combat';
+import { panic } from './arsenal';
+import { DODGE, MELEE, STYLES, cycleStyle, resident, updateRivals, type Reaction } from './combat';
 import { standDown } from './police';
 import { Crowd, crowdPaths, walkAt } from './crowd';
 import type { InputState } from './types';
@@ -213,15 +214,24 @@ test('A telegraphed counter misses when the player steps away', () => {
 });
 test('The sprint punch uses a short burst. Backward sprint, jump and vehicle entry break away immediately', () => {
   const { tick, sim, p, c, rival } = encounter(2.8);
+  // Already at a full run when the punch is thrown.
+  p.vz = 10.5;
   tick({ ...punch, sprint: true, forward: true });
-  assert.ok(p.vz > 12 && c.swing?.kind === 'shove');
+  assert.equal(c.swing?.kind, 'shove');
+  tick({ forward: true, sprint: true });
+  assert.ok(p.vz > 12);
   tick({ forward: true, sprint: true }, 7);
   assert.ok(rival.hp < 100 && !rival.knockdownTimer);
   tick({ backward: true, sprint: true, guard: true });
-  assert.ok(p.vz < -10 && !c.guard);
+  assert.ok(!c.guard);
+  tick({ backward: true, sprint: true, guard: true }, 60);
+  assert.ok(p.vz < -10);
   tick(kick);
+  assert.ok(c.swing);
   tick({ jumpJustPressed: true, forward: true });
-  assert.ok(!p.isGrounded && !c.swing && p.y > 0);
+  assert.ok(!c.swing);
+  tick({ forward: true }, 6);
+  assert.ok(!p.isGrounded && p.y > 0);
   tick({}, 65);
   assert.ok(p.isGrounded);
   const car = createVehicle('escape', 'silk_sedan', p.x + 3, p.z, 0, 'none', false);
@@ -229,7 +239,10 @@ test('The sprint punch uses a short burst. Backward sprint, jump and vehicle ent
   tick(kick);
   assert.ok(c.swing);
   tick({ interactJustPressed: true });
+  assert.ok(!c.swing && p.boarding?.car === car.id);
+  for (let i = 0; i < 400 && !p.inVehicleId; i++) tick();
   assert.equal(p.inVehicleId, car.id);
+  tick();
   assert.ok(!c.swing && !rival.reaction);
   tick({ interactJustPressed: true });
   assert.ok(!p.inVehicleId && !c.swing);
@@ -266,7 +279,7 @@ test('Rivals circle, alternate a pair of punches and a retreat, then abandon a d
   const z = rival.z;
   tick({}, 18);
   assert.ok(rival.z > z);
-  tick({ backward: true, sprint: true }, 70);
+  tick({ backward: true, sprint: true }, 100);
   assert.equal(rival.reaction, undefined);
 });
 test('Grounded collapse rewards only once and persists until distant repopulation', () => {
@@ -358,10 +371,57 @@ test('Free aiming favours the centre, losing a hostile during windup never trans
 test('Holding sprint after a shove leaves room between the actors during recovery', () => {
   const { tick, p, rival } = encounter(2.8);
   const run = { forward: true, sprint: true };
+  p.vz = 10.5;
   tick({ ...run, ...punch });
   tick(run, 18);
   assert.ok(rival.hp < 100);
   assert.ok(rival.z - p.z > 0.89);
-  tick({ sprint: true, backward: true });
+  // He was running at the rival, so it takes a moment to turn the momentum around.
+  tick({ sprint: true, backward: true }, 20);
   assert.ok(p.vz < 0);
+});
+
+test('Guard and Jump step out of the way of a punch, and the answer follows at once', () => {
+  const fight = (dodge: boolean, side: Partial<InputState> = {}) => {
+    const { sim, p, c, rival, tick } = encounter(1.4);
+    rival.reaction = { ...hostile(), rest: 0, wind: 0.12, pair: false };
+    rival.yaw = Math.atan2(p.x - rival.x, p.z - rival.z);
+    p.armor = 0;
+    const from = { x: p.x, z: p.z },
+      hp = p.hp;
+    if (dodge) tick({ guard: true, jumpJustPressed: true, ...side });
+    for (let i = 0; i < 12; i++) tick(dodge ? { guard: true, ...side } : {});
+    const away = Math.hypot(p.x - from.x, p.z - from.z);
+    return { sim, p, c, tick, hurt: hp - p.hp, away, dx: p.x - from.x, dz: p.z - from.z };
+  };
+  assert.ok(fight(false).hurt > 0, 'the punch would have hit');
+  const back = fight(true);
+  assert.equal(back.hurt, 0);
+  assert.ok(back.p.isGrounded, 'a dodge is no jump');
+  assert.ok(back.away > 0.5 && back.away < DODGE.back + 0.05, back.away.toFixed(2));
+  // Left and right of where he faces.
+  const { yaw } = back.p,
+    aside = (r: { dx: number; dz: number }) => r.dx * Math.cos(yaw) - r.dz * Math.sin(yaw);
+  assert.ok(aside(fight(true, { left: true })) > 0.45);
+  assert.ok(aside(fight(true, { right: true })) < -0.45);
+  // A tap during the dodge starts the counter when it is over.
+  back.tick({ guard: true, hitJustPressed: true });
+  for (let i = 0; i < 40 && !back.c.swing; i++) back.tick();
+  assert.ok(back.c.swing);
+  assert.equal(back.c.dodge, null);
+});
+test('Some freeze when a shot is fired, all of them run in the end', () => {
+  const sim = createInitialSimState('playing'),
+    p = sim.player;
+  p.inVehicleId = null;
+  sim.npcs = Array.from({ length: 40 }, (_, i) => resident(i * 3 + 1, { x: p.x + 12 + (i % 8), z: p.z + Math.floor(i / 8) * 2 }, 0, [p]));
+  panic(sim, p.x, p.z, 45);
+  const down = sim.npcs.filter((n) => n.reaction?.cower);
+  assert.ok(down.length > 2 && down.length < 20, String(down.length));
+  const x = down[0].x;
+  for (let i = 0; i < 60; i++) updateRivals(sim, 1 / 60, () => {});
+  assert.equal(down[0].x, x);
+  for (let i = 0; i < 240; i++) updateRivals(sim, 1 / 60, () => {});
+  assert.ok(sim.npcs.every((n) => !n.reaction?.cower && n.reaction?.fleeing));
+  assert.ok(Math.hypot(down[0].x - p.x, down[0].z - p.z) > 14);
 });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as T from 'three';
 import { buildVehicleMesh, wheelRadius } from './fleet';
 import { resident } from './combat';
+import { getIn } from './testkit';
 import { Crowd } from './crowd';
 import { VEHICLE_SPECS } from './tarazMapData';
 import {
@@ -43,14 +44,15 @@ test('Front door prompt, boarding, exit and re-entry agree at the station', () =
   assert.equal(buildHudSnapshot(sim).radarVehicles.filter((v) => v.isBus).length, 2);
   Object.assign(sim.player, local(-3, 4));
   assert.match(buildHudSnapshot(sim).nearbyVehiclePrompt ?? '', /Bus 08/);
-  stepSimulation(sim, pressF, 1 / 30);
+  getIn(sim);
   assert.equal(getPlayerVehicle(sim), bus);
   assert.equal(buildHudSnapshot(sim).radarVehicles.filter((v) => v.isBus).length, 1);
   stepSimulation(sim, pressF, 1 / 30);
   assert.equal(getPlayerVehicle(sim), null);
   const q = local(-VEHICLE_SPECS.city_bus.width * 0.95 - 0.6, 3.98);
   assert.ok(Math.hypot(q.x - sim.player.x, q.z - sim.player.z) < 0.01);
-  stepSimulation(sim, pressF, 1 / 30);
+  getIn(sim);
+  assert.equal(getPlayerVehicle(sim), bus);
   for (let i = 0; i < 45; i++) stepSimulation(sim, { ...idle, forward: true, right: i >= 36 }, 1 / 30);
   assert.ok(Math.hypot(bus.x - start.x, bus.z - start.z) > 4);
   assert.ok(bus.wheelSpin > 0 && bus.steerAngle !== 0 && bus.hp === bus.maxHp);

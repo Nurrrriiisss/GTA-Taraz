@@ -1,16 +1,16 @@
 import * as THREE from 'three';
-import { stationSign } from './station';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { type BenchSpec, type BuildingBlockSpec, type UrbanPropSpec } from './tarazMapData';
 import { paintTexture, createVenueSignTexture, type ProceduralTextureSet } from './textures';
 import type { CityPickupKind, StuntRampDef } from './types';
 
-export { buildVehicleMesh, type VehicleVisualRig } from './fleet';
+export { buildCabin, buildVehicleMesh, clearGlass, type VehicleVisualRig } from './fleet';
 
 export {
   NPC_APPEARANCES,
   buildPlayerCharacterMesh,
   buildNpcCharacterMesh,
+  shapeBody,
   type FaceMood,
   type CharacterVisualRig,
 } from './people';
@@ -138,55 +138,6 @@ function createBuildingVenueAddons(
   return [signMesh, canopy];
 }
 
-export function buildTarazBuilding(
-  spec: BuildingBlockSpec,
-  textures: ProceduralTextureSet,
-  castShadows: boolean
-): THREE.Group {
-  const group = new THREE.Group();
-  group.position.set(spec.x, 0, spec.z);
-
-  const cache = getBuildingSharedCache(textures);
-  const bodyMat = getBuildingBodyMat(cache, spec, textures);
-  const baseMat = cache.baseMat;
-  const accentMat = getBuildingAccentMat(cache, spec.accentColor);
-
-  const baseH = 2.6;
-  const base = new THREE.Mesh(new THREE.BoxGeometry(spec.w + 0.6, baseH, spec.d + 0.6), baseMat);
-  base.position.y = baseH / 2;
-  base.receiveShadow = castShadows;
-  group.add(base);
-
-  const upperH = Math.max(4, spec.h - baseH);
-  const upper = new THREE.Mesh(createArchitecturalBoxGeometry(spec.w, upperH, spec.d, 12), bodyMat);
-  upper.position.y = baseH + upperH / 2;
-  upper.castShadow = castShadows;
-  upper.receiveShadow = castShadows;
-  group.add(upper);
-
-  const cornice = new THREE.Mesh(new THREE.BoxGeometry(spec.w + 0.9, 0.65, spec.d + 0.9), accentMat);
-  cornice.position.y = spec.h + 0.2;
-  group.add(cornice);
-
-  if (spec.style === 'shop_row') {
-    const awning = new THREE.Mesh(new THREE.BoxGeometry(spec.w * 0.84, 1.35, spec.d * 0.72), accentMat);
-    awning.position.y = spec.h + 1.0;
-    group.add(awning);
-  } else {
-    const penthouse = new THREE.Mesh(new THREE.BoxGeometry(spec.w * 0.34, 1.7, spec.d * 0.34), baseMat);
-    penthouse.position.set(spec.w * 0.14, spec.h + 1.05, -spec.d * 0.12);
-    group.add(penthouse);
-  }
-
-  for (const addon of createBuildingVenueAddons(spec, accentMat)) {
-    addon.position.x -= spec.x;
-    addon.position.z -= spec.z;
-    group.add(addon);
-  }
-
-  return group;
-}
-
 /**
  * Batches all static TARAZ_BUILDINGS into merged per-material meshes so the entire city
  * renders in ~15 draw calls instead of 300+ individual building meshes.
@@ -307,156 +258,6 @@ export function buildMergedTarazBuildings(
   }
 
   return root;
-}
-
-/**
- * Kazakhstan Temir Zholy (KTZ) Astana -> Taraz Express Passenger Train
- * Locomotive + 4 coupled passenger coaches aligned along X-axis
- */
-export function buildKazakhstanTrain(textures: ProceduralTextureSet, castShadows: boolean): THREE.Group {
-  const train = new THREE.Group();
-
-  const ktzBlueMat = new THREE.MeshPhysicalMaterial({
-    color: 0x114d86,
-    metalness: 0.45,
-    roughness: 0.3,
-    clearcoat: 0.7,
-  });
-  const coachMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: textures.trainLiveryMap,
-    roughness: 0.38,
-    metalness: 0.15,
-  });
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.65 });
-  const goldMat = new THREE.MeshStandardMaterial({ color: 0xeab308, metalness: 0.5, roughness: 0.3 });
-  const darkBogieMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 });
-
-  // Locomotive (front facing -X toward Taraz West)
-  const locoGroup = new THREE.Group();
-  const locoBody = new THREE.Mesh(new THREE.BoxGeometry(16, 3.6, 3.3), ktzBlueMat);
-  locoBody.position.y = 2.4;
-  locoBody.castShadow = castShadows;
-  const locoNose = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.7, 3.15), ktzBlueMat);
-  locoNose.position.set(-8.6, 1.95, 0);
-  const locoStripe = new THREE.Mesh(new THREE.BoxGeometry(17.5, 0.42, 3.36), goldMat);
-  locoStripe.position.set(-0.4, 1.65, 0);
-  const windshield = new THREE.Mesh(
-    new THREE.BoxGeometry(0.4, 1.15, 2.6),
-    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.1 })
-  );
-  windshield.position.set(-8.0, 3.15, 0);
-  const headlamp = new THREE.Mesh(
-    new THREE.BoxGeometry(0.3, 0.45, 1.5),
-    new THREE.MeshStandardMaterial({ color: 0xfef9c3, emissive: 0xfef08a, emissiveIntensity: 1.8 })
-  );
-  headlamp.position.set(-9.75, 1.75, 0);
-  const locoBogie = new THREE.Mesh(new THREE.BoxGeometry(14, 0.75, 2.5), darkBogieMat);
-  locoBogie.position.y = 0.5;
-  locoGroup.add(locoBody, locoNose, locoStripe, windshield, headlamp, locoBogie);
-  locoGroup.position.x = -36;
-  train.add(locoGroup);
-  const detail = (
-    x: number,
-    y: number,
-    z: number,
-    w: number,
-    h: number,
-    d: number,
-    mat: THREE.Material,
-    group = locoGroup
-  ) => {
-    const piece = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-    piece.position.set(x, y, z);
-    group.add(piece);
-  };
-  const glass = windshield.material;
-  detail(-8.32, 3.38, 0, 0.25, 1.07, 3.03, glass);
-  detail(-8.47, 3.38, 0, 0.06, 1.11, 0.1, roofMat);
-  detail(-9.65, 0.77, 0, 0.52, 0.58, 3.48, darkBogieMat);
-  detail(-0.13, 4.31, 0, 16.85, 0.28, 3.41, roofMat);
-  detail(0.28, 4.56, 0, 10.28, 0.35, 2.38, darkBogieMat);
-  for (const sign of [-1, 1]) {
-    detail(-6.8, 3.34, 1.66 * sign, 1.96, 1.12, 0.05, glass);
-    detail(-4.96, 2.42, 1.66 * sign, 1.26, 2.78, 0.05, roofMat);
-    detail(-4.96, 3.29, 1.7 * sign, 0.87, 0.84, 0.04, glass);
-    detail(0.78, 2.96, 1.68 * sign, 7.94, 1.28, 0.065, darkBogieMat);
-    for (let j = 0; j < 5; j++) detail(0.78, 2.51 + j * 0.21, 1.735 * sign, 7.94, 0.07, 0.08, roofMat);
-    detail(-8.96, 2.33, 1.58 * sign, 1.44, 0.14, 0.08, goldMat);
-    detail(-9.85, 1.24, 1.19 * sign, 0.09, 0.26, 0.33, headlamp.material);
-  }
-  function wheels(group: THREE.Group) {
-    const axle = new THREE.CylinderGeometry(0.47, 0.47, 3.03, 10);
-    axle.rotateX(Math.PI / 2);
-    for (let x of [-6.68, -5.36, 5.36, 6.68]) {
-      const wheel = new THREE.Mesh(axle, darkBogieMat);
-      wheel.position.set(x, 0.52, 0);
-      group.add(wheel);
-    }
-  }
-  wheels(locoGroup);
-
-  // 4 Passenger Coaches
-  for (let c = 0; c < 4; c++) {
-    const coach = new THREE.Group();
-    const carBody = new THREE.Mesh(new THREE.BoxGeometry(18.5, 3.4, 3.25), coachMat);
-    carBody.position.y = 2.35;
-    carBody.castShadow = castShadows;
-    const carRoof = new THREE.Mesh(new THREE.BoxGeometry(18.6, 0.45, 3.0), roofMat);
-    carRoof.position.y = 4.25;
-    const bogie = new THREE.Mesh(new THREE.BoxGeometry(16.2, 0.7, 2.4), darkBogieMat);
-    bogie.position.y = 0.5;
-    const coupler = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.9, 1.8), darkBogieMat);
-    coupler.position.set(-9.8, 2.0, 0);
-    coach.add(carBody, carRoof, bogie, coupler);
-    coach.position.x = -17.5 + c * 19.6;
-    // The platform side of coach 02 has a sliding door, lit vestibule and folding step.
-    if (c === 1) {
-      const recess = new THREE.MeshBasicMaterial({ color: 0x131925 });
-      const glow = new THREE.MeshBasicMaterial({ color: 0xffcc75 });
-      detail(0, 2.02, -1.64, 1.52, 2.75, 0.05, recess, coach);
-      detail(0, 3.38, -1.68, 1.55, 0.08, 0.08, glow, coach);
-      for (const x of [-0.78, 0.78]) detail(x, 2.03, -1.69, 0.055, 2.79, 0.12, roofMat, coach);
-      detail(0, 0.6, -1.8, 1.52, 0.14, 0.41, darkBogieMat, coach);
-      detail(0, 0.29, -2, 1.52, 0.12, 0.34, roofMat, coach);
-      const door = new THREE.Group();
-      door.name = 'platform-door';
-      detail(0, 2.04, -1.74, 1.48, 2.69, 0.08, ktzBlueMat, door);
-      detail(0, 2.6, -1.8, 0.98, 0.94, 0.05, glass, door);
-      detail(-0.54, 1.86, -1.81, 0.06, 0.45, 0.05, goldMat, door);
-      coach.add(door);
-      const sign = stationSign('02    АСТАНА   →   ТАРАЗ', '#ffdb7a', '#12233a', 3.48, 0.49);
-      sign.position.set(-3.64, 3.63, -1.66);
-      sign.rotation.y = Math.PI;
-      coach.add(sign);
-    }
-    wheels(coach);
-    train.add(coach);
-  }
-
-  return train;
-}
-
-/**
- * Street seating
- */
-export function buildParkBench(castShadows: boolean): THREE.Group {
-  const group = new THREE.Group();
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x925427, roughness: 0.78 });
-  const ironMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 });
-
-  const seat = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.1, 0.62), woodMat);
-  seat.position.set(0, 0.46, 0);
-  seat.castShadow = castShadows;
-  const back = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.45, 0.09), woodMat);
-  back.position.set(0, 0.75, -0.26);
-  back.rotation.x = -0.14;
-  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.46, 0.56), ironMat);
-  legL.position.set(-0.92, 0.23, 0);
-  const legR = legL.clone();
-  legR.position.x = 0.92;
-  group.add(seat, back, legL, legR);
-  return group;
 }
 
 /**

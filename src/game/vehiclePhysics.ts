@@ -1,6 +1,15 @@
+import { gearAt } from './drivetrain';
+import { obstacleIndex, outlineOf, push, pushed } from './obstacles';
+import { carContact, landing, poleContact, roofContact, spring, trainContact, wallContact } from './damage/contact';
+import { stepLoose, type Loose } from './damage/loose';
+import { handicapOf, restore } from './damage/state';
+import { stepDamage } from './damage/wear';
+import { cabOf, fromCar, onCar, placesOf } from './bodywork';
+import { BAIL_SPEED, heldByPlayer, startEntering, startLeaving, stepBoarding } from './boarding';
 import { placeAt } from './landmarks';
 import { armed } from './arsenal';
-import { airSpeed, standsOn, stepHeight } from './flight';
+import { airSpeed, standsOn, STEP_UP, stepHeight } from './flight';
+import { accelerate, footingOf, PACE, recovery, steer } from './footing';
 import { interactStreet } from './market';
 import {
   loadStreet,
@@ -16,7 +25,7 @@ import { MAX_HEAT, vehicleSpec } from './response';
 import { INTRO_LENGTH, ARRIVAL_START } from './introTiming';
 import { inWater } from './talas';
 import { wheelRadius } from './fleet';
-import { separateExpress, trainDistance } from './transit';
+import { railPoint, separateExpress, trainDistance } from './transit';
 import {
   patrolInput,
   pursuitState,
@@ -31,12 +40,19 @@ import {
 import { currentRoom } from './interiors';
 import { ambientInputs, laneOffset, yieldToTraffic } from './traffic';
 import { streetAccess } from './navigation';
+import { startResting, standUp, stepResting } from './resting';
+import { rampAt } from './terrain';
 import {
   clearReach,
   cancelMelee,
   combatState,
   combatHud,
+  dodgeSpeed,
+  fright,
+  KICKING,
   lungeSpeed,
+  resident,
+  startDodge,
   stepMelee,
   updateRivals,
 } from './combat';
@@ -44,7 +60,7 @@ import { collisionIndex } from './spatial';
 import {
   ARRIVAL_POS,
   stationPoint,
-  buildCollisionAABBs,
+  cityBoxes,
   doAABBsOverlap,
   formatGameClock,
   getStreetNameAt,
@@ -54,7 +70,6 @@ import {
   RESPRAY_COLORS,
   SIDEJOB_DESTINATIONS,
   TALAS_RIVER_HALF_WIDTH,
-  TARAZ_BENCHES,
   TARAZ_COLLECTIBLES,
   TARAZ_MISSIONS,
   TARAZ_PAYNSPRAYS,
@@ -135,6 +150,8 @@ export interface WorldSimState {
     remainingSec: number;
   } | null;
   vehicles: VehicleState[];
+  /** Parts that have come off vehicles and lie or fly around. */
+  loose: Loose[];
   npcs: NpcState[];
   activeDialogue: ActiveNpcDialogue | null;
   player: PlayerFootState;
@@ -148,21 +165,47 @@ export interface WorldSimState {
 // A long bus needs contact along the chassis, including both overhangs.
 const busRadius = 1.39;
 const spine = VEHICLE_SPECS.city_bus.length * 0.5 - busRadius;
-const probes = [-spine, -spine * 0.5, 0, spine * 0.5, spine];
 // Cars use the same capsule as the bus: a circle sized to the width, swept from
 // bumper to bumper. A single circle let the hood sink 85 cm into every wall.
 const carRadius = (v: VehicleState) => vehicleSpec(v).width * 0.5 + 0.06;
 const carSpine = (v: VehicleState) => Math.max(0, vehicleSpec(v).length * 0.5 - carRadius(v));
-function nearestBody(v: VehicleState, p: { x: number; z: number }) {
-  const extent = v.patrol?.block
-    ? vehicleSpec(v).length / 2 - 1
-    : v.specId === 'city_bus'
-      ? spine
-      : carSpine(v);
+/** The capsule as it is now: ends of the spine, radius, and how far it lies left of the middle. */
+interface Hull {
+  rear: number;
+  front: number;
+  radius: number;
+  side: number;
+}
+function hullShape(v: VehicleState, out: Hull, block = false): Hull {
+  const bus = v.specId === 'city_bus';
+  out.radius = block ? 1.13 : bus ? busRadius : carRadius(v);
+  out.front = block ? vehicleSpec(v).length / 2 - 1 : bus ? spine : carSpine(v);
+  out.rear = -out.front;
+  out.side = 0;
+  const o = v.damage?.outline;
+  if (o) {
+    // A crushed body is shorter and narrower than a new one.
+    const thin = Math.min(out.radius * 0.35, (o.left + o.right) / 2);
+    out.radius -= thin;
+    out.side = (o.right - o.left) / 2;
+    out.front = Math.max(0, out.front + thin - o.front);
+    out.rear = Math.min(0, out.rear - thin + o.rear);
+  }
+  return out;
+}
+const hullA: Hull = { rear: 0, front: 0, radius: 0, side: 0 },
+  hullB: Hull = { ...hullA },
+  spotA = { x: 0, z: 0 },
+  spotB = { x: 0, z: 0 };
+function nearestBody(v: VehicleState, h: Hull, px: number, pz: number, out: { x: number; z: number }) {
   const s = Math.sin(v.yaw),
-    c = Math.cos(v.yaw);
-  const offset = clamp((p.x - v.x) * s + (p.z - v.z) * c, -extent, extent);
-  return { x: v.x + offset * s, z: v.z + offset * c };
+    c = Math.cos(v.yaw),
+    x = v.x + h.side * c,
+    z = v.z - h.side * s,
+    offset = clamp((px - x) * s + (pz - z) * c, h.rear, h.front);
+  out.x = x + offset * s;
+  out.z = z + offset * c;
+  return out;
 }
 // The HUD and F must agree. A nearby parked car behind glass or a wall
 // cannot be entered and must not steal a punch input.
@@ -171,7 +214,7 @@ function accessibleCar(sim: WorldSimState) {
   let range = 4.8;
   for (const v of sim.vehicles) {
     if (v.hp <= 0 || v.aiRole === 'target') continue;
-    const point = nearestBody(v, sim.player);
+    const point = nearestBody(v, hullShape(v, hullA, !!v.patrol?.block), sim.player.x, sim.player.z, spotA);
     const d = Math.hypot(point.x - sim.player.x, point.z - sim.player.z);
     if (d < range && clearReach(sim, sim.player, point, 0.1, v.id)) {
       best = v;
@@ -260,7 +303,7 @@ function deliverCar(sim: WorldSimState, spec: VehicleArchetypeId): void {
   sim.vehicles.push(v);
 }
 
-export function createInitialSimState(startPhase: GamePhase = 'title'): WorldSimState {
+export function createInitialSimState(startPhase: GamePhase = 'title', aabbs?: AABB[]): WorldSimState {
   const startInCar = startPhase === 'playing';
   const vehicles: VehicleState[] = [
     // Nurislam's starting sedan parked cleanly along the station curb of Baluan Sholak Ave facing ENE
@@ -344,6 +387,7 @@ export function createInitialSimState(startPhase: GamePhase = 'title'): WorldSim
     respawnBanner: null,
     stuntBanner: null,
     vehicles,
+    loose: [],
     npcs: createInitialNpcs(),
     activeDialogue: null,
     player: {
@@ -366,7 +410,7 @@ export function createInitialSimState(startPhase: GamePhase = 'title'): WorldSim
       greetTimer: 0,
       inVehicleId: startInCar ? 'player_sedan' : null,
     },
-    aabbs: buildCollisionAABBs(),
+    aabbs: aabbs ?? cityBoxes(),
     toastText: null,
     toastTimer: 0,
     pursuit: pursuitState(),
@@ -814,6 +858,8 @@ export function triggerTarazRespawn(sim: WorldSimState, kind: 'busted' | 'wasted
   sim.player.hp = sim.player.maxHp;
   sim.player.isGrounded = true;
   sim.player.shoveX = sim.player.shoveZ = 0;
+  sim.player.boarding = sim.player.tumble = undefined;
+  sim.player.footing = undefined;
   sim.player.isSitting = false;
   sim.player.sitBenchLabel = null;
 
@@ -853,7 +899,18 @@ export function stepVehicleKinematics(
   nitroBoost = false
 ): void {
   const spec = vehicleSpec(v);
-  const power = 1 + (v.tune?.engine ?? 0) * 0.11;
+  // What earlier crashes have left of engine, steering and tyres. A sound car loses nothing here.
+  const hurt = handicapOf(v);
+  const power = (1 + (v.tune?.engine ?? 0) * 0.11) * hurt.power;
+  if (v.damage) {
+    if (v.damage.dead) {
+      // It still rolls, and the brakes still work.
+      nitroBoost = false;
+      const rolling = v.vx * Math.sin(v.yaw) + v.vz * Math.cos(v.yaw);
+      if (throttleInput > 0 ? rolling > -1 : rolling < 1) throttleInput = 0;
+    }
+    steerInput = clamp(steerInput * hurt.steer + hurt.pull * Math.min(1, Math.hypot(v.vx, v.vz) / 9), -1, 1);
+  }
 
   // Forward unit vector in XZ plane: yaw=0 -> (0, 1), yaw=PI/2 -> (1, 0)
   const fx = Math.sin(v.yaw);
@@ -884,7 +941,7 @@ export function stepVehicleKinematics(
   }
 
   // Longitudinal engine / brake forces
-  const effectiveMaxSpeed = spec.maxSpeed * (isBoosting ? 1.24 : 1) * (1 + (power - 1) * 0.55);
+  const effectiveMaxSpeed = spec.maxSpeed * (isBoosting ? 1.24 : 1) * (1 + ((v.tune?.engine ?? 0) * 0.11) * 0.55) * hurt.top;
   let longAccel = 0;
   if (handbrake) {
     // Handbrake locks rear wheels moderately while allowing drift rotation
@@ -914,6 +971,8 @@ export function stepVehicleKinematics(
   // Quadratic aerodynamic drag
   const aeroDrag = -0.0085 * forwardSpeed * absForward;
   forwardSpeed += (longAccel + aeroDrag) * dt;
+  // A flat tyre or a wheel that drags along slows the car down.
+  if (hurt.drag) forwardSpeed -= clamp(forwardSpeed, -hurt.drag * dt, hurt.drag * dt);
   forwardSpeed = clamp(forwardSpeed, -spec.reverseSpeed, effectiveMaxSpeed);
 
   // Speed-sensitive steering authority + handbrake oversteer boost
@@ -929,7 +988,7 @@ export function stepVehicleKinematics(
   // Lateral tire friction (grip vs drift slip)
   const isSliding = handbrake || Math.abs(lateralSpeed) > 4.2;
   const activeGrip = handbrake ? spec.driftGrip * 0.75 : isSliding ? spec.driftGrip : spec.grip;
-  lateralSpeed *= Math.exp(-activeGrip * (v.gripScale ?? 1) ** 2 * dt);
+  lateralSpeed *= Math.exp(-activeGrip * (v.gripScale ?? 1) ** 2 * hurt.grip * dt);
 
   const absLat = Math.abs(lateralSpeed);
   v.isDrifting = absForward > 7.5 && (handbrake || absLat > 3.6);
@@ -1047,10 +1106,8 @@ function resolveRiverCollision(
   vx: number,
   vz: number,
   margin: number
-): { x: number; z: number; vx: number; vz: number; hitSpeed: number } {
-  if (!isPointInTalasRiver(x, z, margin)) {
-    return { x, z, vx, vz, hitSpeed: 0 };
-  }
+): { x: number; z: number; vx: number; vz: number; hitSpeed: number } | null {
+  if (!isPointInTalasRiver(x, z, margin)) return null;
   const cx = getTalasRiverCenterX(z);
   const nx = x < cx ? -1 : 1;
   const outX = cx + nx * (TALAS_RIVER_HALF_WIDTH + margin);
@@ -1123,6 +1180,86 @@ function stepAiInputs(
   const throttle = currentSpeed < desiredSpeed * cornerSlowdown ? 0.78 : -0.1;
 
   return { throttle, steer, handbrake: false };
+}
+
+/** The stone bank of the Talas, as high as a bumper. */
+const BANK = { height: 0.75 };
+/** Middle of the express at this moment, and a count that lets the drivers take turns. */
+const train = { x: Infinity, z: 0, yaw: 0 };
+let steps = 0;
+/** Nobody drives it, nobody is at its door, and the train is somewhere else. */
+const parked = (sim: WorldSimState, v: VehicleState) =>
+  !v.occupiedByPlayer &&
+  v.burn === undefined &&
+  v.flashTimer <= 0 &&
+  (v.aiRole === 'none' || v.hp <= 0) &&
+  v.hydraulicBounce <= 0 &&
+  !heldByPlayer(sim, v) &&
+  (Math.abs(v.x - train.x) > 75 || Math.abs(v.z - train.z) > 75);
+const still = (v: VehicleState) =>
+  Math.abs(v.vx) + Math.abs(v.vz) < 0.02 &&
+  !v.vy &&
+  !v.y &&
+  Math.abs(v.angularVel) + Math.abs(v.steerAngle) + Math.abs(v.rollAngle) + Math.abs(v.pitchAngle) < 0.004 &&
+  (v.nitro ?? 100) >= 100;
+/** What the player notices of a collision with something that stands still: health, a jolt, a sound. */
+function bump(sim: WorldSimState, v: VehicleState, hitSpeed: number) {
+  if (!v.occupiedByPlayer || hitSpeed <= 4.5) return;
+  const dmg = Math.round((hitSpeed - 4.0) * 1.4);
+  if (dmg <= 0) return;
+  v.hp = Math.max(0, v.hp - dmg);
+  sim.cameraTrauma = Math.min(1, sim.cameraTrauma + clamp(hitSpeed / 26, 0.2, 0.7));
+  if (hitSpeed > 12) {
+    sim.hitstopTimer = 0.04;
+    sim.events.push({ type: 'collision_heavy', x: v.x, z: v.z, intensity: hitSpeed });
+  } else sim.events.push({ type: 'collision_light', x: v.x, z: v.z, intensity: hitSpeed });
+}
+/** Two vehicles at different heights. Returns true when they do not touch at their sides. */
+function overhead(sim: WorldSimState, a: VehicleState, b: VehicleState) {
+  const [upper, lower] = a.y > b.y ? [a, b] : [b, a],
+    roof = lower.y + vehicleSpec(lower).height;
+  if (upper.y > roof + 0.05) return true;
+  if (upper.y < roof - 0.55 || upper.vy > 0.5) return false;
+  const d = fromCar(lower, upper),
+    s = vehicleSpec(lower);
+  if (Math.abs(d.x) > s.width * 0.75 || Math.abs(d.z) > s.length * 0.62) return true;
+  const fall = lower.vy - upper.vy;
+  if (fall > 1) roofContact(sim, upper, lower, fall);
+  // It bounces off and slides down to the side it leans to.
+  upper.y = roof;
+  upper.vy = Math.max(1.6, fall * 0.24);
+  const side = d.x < 0 ? -1 : 1;
+  upper.vx += Math.cos(lower.yaw) * side * 1.6;
+  upper.vz -= Math.sin(lower.yaw) * side * 1.6;
+  if (upper.occupiedByPlayer || lower.occupiedByPlayer) bump(sim, upper.occupiedByPlayer ? upper : lower, fall);
+  return true;
+}
+/** Nothing runs any more. The driver of a car in traffic gets out and leaves it where it is. */
+function strand(sim: WorldSimState, v: VehicleState, dt: number) {
+  if (Math.hypot(v.vx, v.vz) > 1.2) return;
+  if (v.aiRole === 'traffic') {
+    v.aiRole = 'none';
+    v.driver = undefined;
+    if (Math.hypot(v.x - sim.player.x, v.z - sim.player.z) < 70) chaseOut(sim, v, -1);
+  } else if (v.patrol && !v.patrol.parked) {
+    // The crew waits for the player to come close, then counts as parked.
+    v.patrol.stalled = (v.patrol.stalled ?? 0) + dt;
+    if (v.patrol.stalled > 4) v.patrol.parked = true;
+  }
+}
+
+/** A frame longer than this is divided, so that a slow computer gets the same physics as a fast one. */
+const LONGEST = 1 / 30;
+/** One frame of the game: one step, or two when it took long. Keys that were just pressed count once. */
+export function advance(sim: WorldSimState, input: InputState, dt: number): void {
+  const n = dt > LONGEST * 1.02 ? 2 : 1;
+  stepSimulation(sim, input, dt / n);
+  if (n === 1) return;
+  const events = sim.events.slice(),
+    held = { ...input, weaponSlot: undefined, weaponStep: undefined, beat: undefined } as InputState & Record<string, unknown>;
+  for (const k of Object.keys(held)) if (k.endsWith('JustPressed')) held[k] = false;
+  stepSimulation(sim, held, dt / n);
+  sim.events.unshift(...events);
 }
 
 export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: number): void {
@@ -1203,7 +1340,12 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
   // F always prioritizes enter/exit. Away from a usable car it doubles as Punch.
   let punchWithF = false;
   const currentCar = getPlayerVehicle(sim);
-  if (input.interactJustPressed && sim.street.flight.jetpack && !currentCar) {
+  if (input.interactJustPressed && sim.player.tumble) {
+    // Flat on the ground.
+  } else if (input.interactJustPressed && sim.player.boarding) {
+    // Pressed again on the way to the door: he changes his mind.
+    if (sim.player.boarding.stage === 'go') sim.player.boarding = undefined;
+  } else if (input.interactJustPressed && sim.street.flight.jetpack && !currentCar) {
     sim.street.flight.jetpack = false;
     sim.player.isGrounded = false;
     sim.toastText = 'Jetpack dropped';
@@ -1211,117 +1353,76 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
   } else if (input.interactJustPressed && !currentCar && sim.player.y > 1.2) {
     // No car doors in the air or on a roof.
   } else if (input.interactJustPressed) {
-    if (currentCar) {
-      // Check the entire exit path. Checking only its endpoint let players
-      // step straight through thin storefront walls when parking at the curb.
-      const spec = vehicleSpec(currentCar);
-      const side = spec.width * 0.95 + 0.6;
-      const end = spec.length * 0.5 + 0.8;
-      const c = Math.cos(currentCar.yaw),
-        s = Math.sin(currentCar.yaw);
-      const exit = [
-        ...(spec.id === 'city_bus'
-          ? [
-              [-side, spec.length * 0.5 - 0.92],
-              [-side, 1.015],
-            ]
-          : []),
-        [-side, 0],
-        [side, 0],
-        [0, -end],
-        [0, end],
-      ]
-        .map(([u, v]) => ({
-          x: currentCar.x + u * c + v * s,
-          z: currentCar.z - u * s + v * c,
-        }))
-        .find(
-          (q) =>
-            q.x >= WORLD_PLAY_BOUNDS.minX &&
-            q.x <= WORLD_PLAY_BOUNDS.maxX &&
-            q.z >= WORLD_PLAY_BOUNDS.minZ &&
-            q.z <= WORLD_PLAY_BOUNDS.maxZ &&
-            !isPointInTalasRiver(q.x, q.z, 0.55) &&
-            clearReach(sim, currentCar, q, 0.55, currentCar.id)
-        );
-      if (!exit) {
-        sim.toastText = 'No room to exit. Move the car a little.';
-        sim.toastTimer = 1.6;
-      } else {
-        currentCar.occupiedByPlayer = false;
-        currentCar.throttle = 0;
-        sim.player.inVehicleId = null;
-        sim.player.x = exit.x;
-        sim.player.y = 0;
-        sim.player.z = exit.z;
-        for (const box of collisionIndex(sim.aabbs).at(sim.player.x, sim.player.z)) {
-          const res = resolveCircleAABBCollision(sim.player.x, sim.player.z, 0, 0, 0.42, box);
-          sim.player.x = res.x;
-          sim.player.z = res.z;
-        }
-        const riverExit = resolveRiverCollision(sim.player.x, sim.player.z, 0, 0, 0.5);
-        sim.player.x = riverExit.x;
-        sim.player.z = riverExit.z;
-        sim.player.yaw = currentCar.yaw;
-        sim.player.vx = 0;
-        sim.player.vy = 0;
-        sim.player.vz = 0;
-        sim.player.isGrounded = true;
-        sim.player.isSitting = false;
-        sim.player.sitBenchLabel = null;
-        sim.events.push({ type: 'exit_vehicle', x: sim.player.x, z: sim.player.z, intensity: 1 });
-      }
-    } else {
+    if (currentCar) leaveCar(sim, currentCar, input);
+    else {
       const best = accessibleCar(sim);
       if (best) {
-        if (best.aiRole === 'police' || (best.specId === 'patrol_cruiser' && best.aiRole === 'traffic'))
-          addWantedHeat(sim, 36);
-        else if (best.aiRole === 'traffic') addWantedHeat(sim, 18);
-        best.patrol = undefined;
-        best.occupiedByPlayer = true;
-        best.aiRole = 'none';
-        sim.player.inVehicleId = best.id;
-        sim.player.y = 0;
-        sim.player.vy = 0;
-        sim.player.isGrounded = true;
-        sim.player.isSitting = false;
-        sim.player.sitBenchLabel = null;
-        sim.toastText = `Entered ${vehicleSpec(best).name}`;
-        sim.toastTimer = 2.2;
-        sim.events.push({ type: 'enter_vehicle', x: best.x, z: best.z, intensity: 1 });
+        cancelMelee(sim.combat);
+        // With both doors blocked he climbs in through the window.
+        if (!startEntering(sim, best, input)) takeSeat(sim, best);
       } else punchWithF = true;
     }
   }
 
-  const trainAt = trainDistance(sim.elapsedTime);
+  const trainAt = trainDistance(sim.elapsedTime),
+    trainSpeed = dt > 0 ? (trainAt - trainDistance(sim.elapsedTime - dt)) / dt : 0,
+    obstacles = obstacleIndex(sim.aabbs);
   // Step all vehicles
-  for (const v of sim.vehicles) {
+  const { player } = sim;
+  train.x = Infinity;
+  if (dt > 0) Object.assign(train, railPoint(trainAt));
+  steps++;
+  for (let n = 0; n < sim.vehicles.length; n++) {
+    const v = sim.vehicles[n];
+    // A parked car sleeps until something touches it, gets in or drives a train over it.
+    if (v.rest) {
+      if (!v.vx && !v.vz && !v.vy && !v.y && !v.angularVel && parked(sim, v)) continue;
+      v.rest = false;
+    }
     if (v.occupiedByPlayer) {
       const throttle = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
       const steer = (input.right ? 1 : 0) - (input.left ? 1 : 0);
       stepVehicleKinematics(v, throttle, steer, input.handbrake, dt, input.sprint);
+    } else if (heldByPlayer(sim, v)) {
+      stepVehicleKinematics(v, 0, 0, true, dt, false);
+    } else if (v.aiRole !== 'none' && v.hp > 0 && v.damage?.dead) {
+      stepVehicleKinematics(v, 0, 0, Math.hypot(v.vx, v.vz) < 2, dt, false);
+      strand(sim, v, dt);
     } else if (v.aiRole !== 'none' && v.hp > 0) {
-      const ai =
-        v.aiRole === 'police'
-          ? patrolInput(v, sim, dt)
-          : v.ambient && v.aiRole === 'traffic'
-            ? ambientInputs(sim, v, dt)
-            : stepAiInputs(v, sim, dt);
+      // Drivers far away look around less often, each in a frame of its own. In between they hold the wheel still.
+      const far = Math.max(Math.abs(v.x - player.x), Math.abs(v.z - player.z)),
+        pace = v.aiRole !== 'traffic' || far < 90 ? 1 : far < 200 ? 4 : 8,
+        wait = (v.lag ?? 0) + dt;
+      if (!v.drive || (steps + n) % pace === 0) {
+        v.drive =
+          v.aiRole === 'police'
+            ? patrolInput(v, sim, wait)
+            : v.ambient && v.aiRole === 'traffic'
+              ? ambientInputs(sim, v, wait)
+              : stepAiInputs(v, sim, wait);
+        v.lag = 0;
+      } else v.lag = wait;
+      const ai = v.drive;
       stepVehicleKinematics(v, ai.throttle, ai.steer, ai.handbrake, dt, false);
     } else {
       // Parked vehicle rolls to a stop
       stepVehicleKinematics(v, 0, 0, false, dt, false);
+      if (parked(sim, v) && still(v)) {
+        v.vx = v.vz = v.angularVel = v.steerAngle = v.rollAngle = v.pitchAngle = 0;
+        v.rest = true;
+      }
     }
 
     // Stunt Ramps & Vertical Jump Gravity
     let onRamp = false;
     for (const ramp of TARAZ_STUNT_RAMPS) {
+      const dx = v.x - ramp.x;
+      const dz = v.z - ramp.z;
+      if (dx > ramp.length || dx < -ramp.length || dz > ramp.length || dz < -ramp.length) continue;
       const rfx = Math.sin(ramp.yaw);
       const rfz = Math.cos(ramp.yaw);
       const rrx = Math.cos(ramp.yaw);
       const rrz = -Math.sin(ramp.yaw);
-      const dx = v.x - ramp.x;
-      const dz = v.z - ramp.z;
       const localFwd = dx * rfx + dz * rfz;
       const localRight = dx * rrx + dz * rrz;
       if (Math.abs(localFwd) <= ramp.length * 0.5 && Math.abs(localRight) <= ramp.width * 0.5) {
@@ -1352,6 +1453,7 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
         v.airTime += dt;
       }
       if (v.y <= 0) {
+        landing(v, -v.vy);
         v.y = 0;
         v.vy = 0;
         if (v.occupiedByPlayer && v.airTime >= 0.55) {
@@ -1374,12 +1476,14 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
       v.vy = 0;
     }
 
-    const isBus = v.specId === 'city_bus';
-    const radius = isBus ? busRadius : carRadius(v);
-    const reach = isBus ? 0 : carSpine(v);
-    for (const offset of isBus ? probes : [-reach, 0, reach]) {
-      const dx = offset ? Math.sin(v.yaw) * offset : 0,
-        dz = offset ? Math.cos(v.yaw) * offset : 0;
+    const isBus = v.specId === 'city_bus',
+      { radius, front, rear, side: aside } = hullShape(v, hullA),
+      spots = isBus ? 5 : 3;
+    for (let i = 0; i < spots; i++) {
+      const middle = i === (spots - 1) / 2,
+        offset = middle ? 0 : rear + ((front - rear) * i) / (spots - 1);
+      const dx = Math.sin(v.yaw) * offset + Math.cos(v.yaw) * aside,
+        dz = Math.cos(v.yaw) * offset - Math.sin(v.yaw) * aside;
       v.x += dx;
       v.z += dz;
       // Play bounds clamp
@@ -1399,45 +1503,73 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
       }
 
       // Resolve building & river collisions
-      separateExpress(v, radius, trainAt);
-      for (const box of collisionIndex(sim.aabbs).at(v.x, v.z)) {
-        if (v.y > box.height + 0.5) continue; // Jump cleanly over low barriers
-        const res = resolveCircleAABBCollision(v.x, v.z, v.vx, v.vz, radius, box);
-        if (res.x !== v.x || res.z !== v.z) {
-          // A glancing bumper turns the car along the wall instead of pinning it.
-          if (offset && !isBus) {
-            const side = (res.x - v.x) * Math.cos(v.yaw) - (res.z - v.z) * Math.sin(v.yaw);
-            v.yaw = normalizeAngle(v.yaw + clamp((side / offset) * 0.55, -0.05, 0.05));
-          }
-          v.x = res.x;
-          v.z = res.z;
-          v.vx = res.vx;
-          v.vz = res.vz;
-          if (v.occupiedByPlayer && res.hitSpeed > 4.5) {
-            const dmg = Math.round((res.hitSpeed - 4.0) * 1.4);
-            if (dmg > 0) {
-              v.hp = Math.max(0, v.hp - dmg);
-              v.flashTimer = 0.08;
-              sim.cameraTrauma = Math.min(1, sim.cameraTrauma + clamp(res.hitSpeed / 26, 0.2, 0.7));
-              if (res.hitSpeed > 12) {
-                sim.hitstopTimer = 0.04;
-                sim.events.push({ type: 'collision_heavy', x: v.x, z: v.z, intensity: res.hitSpeed });
-              } else {
-                sim.events.push({ type: 'collision_light', x: v.x, z: v.z, intensity: res.hitSpeed });
-              }
-            }
-          }
+      const hitByTrain = separateExpress(v, radius, trainAt);
+      if (hitByTrain) {
+        v.x -= dx;
+        v.z -= dz;
+        trainContact(sim, v, hitByTrain, trainSpeed, dt);
+        v.x += dx;
+        v.z += dz;
+      }
+      for (const q of obstacles.at(v.x, v.z)) {
+        if (v.y > q.box.height + 0.5) continue; // Jump cleanly over low barriers
+        if (q.pole) {
+          // Only once per vehicle, from its middle.
+          if (!middle || Math.abs(q.x - v.x) > 8 || Math.abs(q.z - v.z) > 8) continue;
+          v.x -= dx;
+          v.z -= dz;
+          const blow = poleContact(sim, v, q.box, q.pole, dt);
+          v.x += dx;
+          v.z += dz;
+          if (blow > 0) bump(sim, v, blow);
+          continue;
+        }
+        if (!push(q, v.x, v.z, radius)) continue;
+        const { x, z, nx, nz } = pushed,
+          vn = v.vx * nx + v.vz * nz;
+        // The solver works on circles along the spine. The blow belongs to the middle of the car.
+        v.x -= dx;
+        v.z -= dz;
+        const blow = wallContact(sim, v, q.box, outlineOf(q), x - nx * radius, z - nz * radius, nx, nz, Math.max(0, -vn), v.vx * nz - v.vz * nx, dt);
+        v.x += dx;
+        v.z += dz;
+        // A glancing bumper turns the car along the wall instead of pinning it.
+        if (offset && !isBus) {
+          const side = (x - v.x) * Math.cos(v.yaw) - (z - v.z) * Math.sin(v.yaw);
+          v.yaw = normalizeAngle(v.yaw + clamp((side / offset) * 0.55, -0.05, 0.05));
+        }
+        // Metal that folds up lets the car come closer, and takes the bounce out of it.
+        const give = blow?.give ?? 0;
+        v.x = x - nx * give;
+        v.z = z - nz * give;
+        if (vn < 0) {
+          const back = (1 + 0.28 * spring(blow)) * vn;
+          v.vx -= back * nx;
+          v.vz -= back * nz;
+          bump(sim, v, -vn);
         }
       }
 
       if (v.y <= 1.2) {
         const riverRes = resolveRiverCollision(v.x, v.z, v.vx, v.vz, radius);
-        v.x = riverRes.x;
-        v.z = riverRes.z;
-        v.vx = riverRes.vx;
-        v.vz = riverRes.vz;
-        if (v.occupiedByPlayer && riverRes.hitSpeed > 6) {
-          sim.events.push({ type: 'collision_light', x: v.x, z: v.z, intensity: riverRes.hitSpeed });
+        if (riverRes) {
+          const nx = Math.sign(riverRes.x - v.x) || 1,
+            edge = riverRes.x - nx * radius;
+          v.x -= dx;
+          v.z -= dz;
+          const shore = [
+            { x: edge, z: v.z - 9 },
+            { x: edge, z: v.z + 9 },
+            { x: edge - nx, z: v.z },
+          ];
+          const blow = wallContact(sim, v, BANK, shore, edge, v.z, nx, 0, riverRes.hitSpeed, -v.vz * nx, dt);
+          v.z += dz;
+          v.x = riverRes.x - nx * (blow?.give ?? 0);
+          v.vx = riverRes.vx;
+          v.vz = riverRes.vz;
+          if (v.occupiedByPlayer && riverRes.hitSpeed > 6) {
+            sim.events.push({ type: 'collision_light', x: v.x, z: v.z, intensity: riverRes.hitSpeed });
+          }
         }
       }
       v.x -= dx;
@@ -1451,11 +1583,14 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
       const a = sim.vehicles[i];
       const b = sim.vehicles[j];
       if (Math.abs(b.x - a.x) > 11 || Math.abs(b.z - a.z) > 11) continue;
-      const ra = a.patrol?.block ? 1.13 : a.specId === 'city_bus' ? busRadius : carRadius(a);
-      const rb = b.patrol?.block ? 1.13 : b.specId === 'city_bus' ? busRadius : carRadius(b);
-      const minDist = ra + rb;
-      const p = nearestBody(a, b);
-      const q = nearestBody(b, p);
+      // One of them is in the air: it flies over the other, or comes down on its roof.
+      if (Math.abs(a.y - b.y) > 0.75 && overhead(sim, a, b)) continue;
+      const ha = hullShape(a, hullA, !!a.patrol?.block),
+        hb = hullShape(b, hullB, !!b.patrol?.block),
+        ra = ha.radius,
+        minDist = ra + hb.radius;
+      const p = nearestBody(a, ha, b.x, b.z, spotA);
+      const q = nearestBody(b, hb, p.x, p.z, spotB);
       const dx = q.x - p.x;
       const dz = q.z - p.z;
       const distSq = dx * dx + dz * dz;
@@ -1479,7 +1614,8 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
 
         if (velAlongNormal < 0) {
           const playerClosingSpeed = a.occupiedByPlayer ? a.vx * nx + a.vz * nz : -(b.vx * nx + b.vz * nz);
-          const restitution = 0.45;
+          // The usual bounce, as long as the metal holds.
+          const restitution = 0.45 * carContact(sim, a, b, p.x + nx * ra, p.z + nz * ra, nx, nz, -velAlongNormal, rvx * nz - rvz * nx, dt);
           const jImp = -(1 + restitution) * velAlongNormal * invTotal;
           a.vx -= jImp * mb * nx;
           a.vz -= jImp * mb * nz;
@@ -1489,8 +1625,6 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
           const impactSpeed = -velAlongNormal;
           if (impactSpeed > 4.5 && (a.occupiedByPlayer || b.occupiedByPlayer)) {
             sim.cameraTrauma = Math.min(1, sim.cameraTrauma + clamp(impactSpeed / 22, 0.25, 0.85));
-            a.flashTimer = 0.08;
-            b.flashTimer = 0.08;
 
             const playerCar = a.occupiedByPlayer ? a : b;
             const otherCar = a.occupiedByPlayer ? b : a;
@@ -1538,6 +1672,9 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
       }
     }
   }
+
+  stepDamage(sim, dt);
+  stepLoose(sim, dt);
 
   // Vehicle-to-NPC collision detection (launches hit pedestrians airborne & awards Wanted Heat)
   for (const v of sim.vehicles) {
@@ -1662,6 +1799,7 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
           dist <= pns.radius &&
           vSpeed < 9.0 &&
           (drivenCar.hp < drivenCar.maxHp ||
+            !!drivenCar.damage?.version ||
             sim.wantedLevel > 0 ||
             drivenCar.nitro < 95 ||
             Boolean(input.talkJustPressed))
@@ -1672,6 +1810,7 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
           sim.resprayIndex += 1;
           drivenCar.customColor = color.hex;
           drivenCar.hp = drivenCar.maxHp;
+          restore(drivenCar);
           drivenCar.nitro = 100;
           drivenCar.flashTimer = 0.2;
           const oldHeat = sim.wantedHeat;
@@ -1702,198 +1841,7 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
       triggerTarazRespawn(sim, 'wasted');
       return;
     }
-  } else {
-    // On-foot movement + Jump [Space] + Sit [Ctrl] + Interact [E] + Hit [F / Q / Click]
-    if (sim.player.greetTimer > 0) {
-      sim.player.greetTimer = Math.max(0, sim.player.greetTimer - dt);
-    }
-
-    if (input.sitJustPressed && !inWater(sim.player) && !sim.street.flight.jetpack && sim.player.isGrounded) {
-      if (sim.player.isSitting) {
-        const wasBench = Boolean(sim.player.sitBenchLabel?.includes('Bench'));
-        sim.player.isSitting = false;
-        sim.player.sitBenchLabel = null;
-        if (wasBench) {
-          sim.player.x += Math.sin(sim.player.yaw) * 0.95;
-          sim.player.z += Math.cos(sim.player.yaw) * 0.95;
-        }
-        sim.toastText = 'Nurislam stood up.';
-        sim.toastTimer = 1.6;
-      } else if (sim.player.isGrounded) {
-        let bestBench: (typeof TARAZ_BENCHES)[number] | null = null;
-        let bestBenchDist = 5.5;
-        for (const bench of TARAZ_BENCHES) {
-          const d = Math.hypot(bench.x - sim.player.x, bench.z - sim.player.z);
-          if (d < bestBenchDist) {
-            bestBenchDist = d;
-            bestBench = bench;
-          }
-        }
-        if (bestBench) {
-          sim.player.x = bestBench.x;
-          sim.player.z = bestBench.z;
-          sim.player.yaw = bestBench.yaw;
-          sim.player.sitBenchLabel = bestBench.label;
-          sim.toastText = `Sitting on ${bestBench.label} — press [Z] or move to stand`;
-        } else {
-          sim.player.sitBenchLabel = 'Taraz Plaza';
-          sim.toastText = 'Sitting & resting in Taraz — press [Z] or move to stand';
-        }
-        sim.player.isSitting = true;
-        sim.player.vx = 0;
-        sim.player.vz = 0;
-        sim.player.hp = Math.min(sim.player.maxHp, sim.player.hp + 5);
-        sim.toastTimer = 3.0;
-      }
-    }
-
-    if (
-      input.jumpJustPressed &&
-      sim.player.isGrounded &&
-      !inWater(sim.player) &&
-      !sim.street.flight.jetpack
-    ) {
-      if (sim.player.isSitting && sim.player.sitBenchLabel?.includes('Bench')) {
-        sim.player.x += Math.sin(sim.player.yaw) * 0.95;
-        sim.player.z += Math.cos(sim.player.yaw) * 0.95;
-      }
-      sim.player.isSitting = false;
-      sim.player.sitBenchLabel = null;
-      sim.player.vy = 7.4 + (sim.stats.stamina / 100) * 1.4;
-      sim.player.isGrounded = false;
-    }
-
-    if (
-      input.talkJustPressed &&
-      !inWater(sim.player) &&
-      !interactStreet(sim, () => saveSafehouseProgress(sim))
-    ) {
-      const outcome = interactWithNearestNpcOrVenue(sim.player, sim.npcs, sim.cashKzt);
-      const squadCount = sim.npcs.filter((n) => n.recruited).length;
-      if (outcome.cashDelta !== 0) {
-        sim.cashKzt = Math.max(0, sim.cashKzt + outcome.cashDelta);
-      }
-      if (outcome.toastText?.includes('Gym workout complete')) {
-        sim.stats.stamina = Math.min(100, sim.stats.stamina + 12);
-        sim.stats.muscle = Math.min(100, sim.stats.muscle + 10);
-        sim.street.fat = Math.max(0, sim.street.fat - 12);
-        sim.stats.respect = Math.min(100, sim.stats.respect + 4);
-        sim.player.maxHp = 100 + Math.round(sim.stats.stamina * 0.5);
-        sim.player.hp = sim.player.maxHp;
-        sim.toastText = `Gym Workout! Stamina ${sim.stats.stamina}% · Muscle ${sim.stats.muscle}%`;
-        sim.toastTimer = 4.0;
-      } else if (outcome.toastText?.includes('Safehouse saved')) {
-        sim.player.hp = sim.player.maxHp;
-        sim.player.armor = sim.player.maxArmor;
-        sim.timeOfDayHours = (sim.timeOfDayHours + 6) % 24;
-        standDown(sim);
-        saveSafehouseProgress(sim);
-        sim.toastText = outcome.toastText;
-        sim.toastTimer = 4.2;
-      } else {
-        if (outcome.hpRestore >= 30 && outcome.cashDelta < 0)
-          sim.street.fat = Math.min(100, sim.street.fat + 6);
-        if (outcome.hpRestore > 0) {
-          sim.player.hp = Math.min(sim.player.maxHp, sim.player.hp + outcome.hpRestore);
-        }
-        if (outcome.toastText) {
-          sim.toastText =
-            squadCount > 0 && outcome.scoreBonus > 0
-              ? `${outcome.toastText} (+${squadCount * 250} Squad Bonus!)`
-              : outcome.toastText;
-          sim.toastTimer = 4.0;
-        }
-      }
-      if (outcome.scoreBonus > 0) {
-        sim.score += outcome.scoreBonus + squadCount * 250;
-        if (squadCount > 0) {
-          sim.stats.respect = Math.min(100, sim.stats.respect + 3);
-        }
-      }
-      if (outcome.dialogue) {
-        sim.activeDialogue = outcome.dialogue;
-      }
-    }
-
-    const moveFwd = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
-    const turnDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-
-    if (moveFwd !== 0 && sim.player.isSitting) {
-      if (sim.player.sitBenchLabel?.includes('Bench')) {
-        sim.player.x += Math.sin(sim.player.yaw) * 0.95;
-        sim.player.z += Math.cos(sim.player.yaw) * 0.95;
-      }
-      sim.player.isSitting = false;
-      sim.player.sitBenchLabel = null;
-    }
-
-    if (sim.player.isSitting) {
-      cancelMelee(sim.combat);
-      sim.player.vx = 0;
-      sim.player.vz = 0;
-      sim.player.isSprinting = false;
-      sim.player.hp = Math.min(sim.player.maxHp, sim.player.hp + dt * 2.5);
-    } else {
-      // Normal third-person controls stay live through windup, impact and recovery.
-      // While aiming with the mouse, A and D step sideways.
-      if (!input.precise) sim.player.yaw = normalizeAngle(sim.player.yaw - turnDir * 3.2 * dt);
-      sim.player.isSprinting = Boolean(input.sprint && moveFwd !== 0);
-      // With a gun out, Punch and F pull the trigger instead.
-      const gun = armed(sim.street.arms) || sim.street.arms.held === 'spray';
-      stepMelee(sim, gun ? { ...input, hitJustPressed: false } : input, dt, punchWithF && !gun, (heat) =>
-        addWantedHeat(sim, heat)
-      );
-      if (gun && punchWithF) input = { ...input, hitJustPressed: true };
-      const sprintBonus = (sim.stats.muscle / 100) * 3.4 - (Math.max(0, sim.street.fat - 10) / 90) * 2.6;
-      const walkSpeed = inWater(sim.player)
-        ? input.sprint
-          ? 4.65
-          : 2.75
-        : sim.player.isSprinting
-          ? 10.5 + sprintBonus
-          : sim.combat.guard
-            ? 3.8
-            : sim.street.arms.aiming
-              ? 3.9
-              : 6.2;
-      const air = airSpeed(sim, !!input.sprint);
-      const speed = air ?? (moveFwd > 0 ? lungeSpeed(sim, walkSpeed, dt) : walkSpeed);
-      // A canopy always glides forward. W dives, S brakes.
-      const drive = sim.street.flight.canopy ? 1 + moveFwd * 0.45 : moveFwd;
-      const strafe = input.precise ? turnDir : 0;
-      sim.player.vx = Math.sin(sim.player.yaw) * drive * speed - Math.cos(sim.player.yaw) * strafe * speed;
-      sim.player.vz = Math.cos(sim.player.yaw) * drive * speed + Math.sin(sim.player.yaw) * strafe * speed;
-      const p = sim.player;
-      p.carHitCooldown = Math.max(0, (p.carHitCooldown ?? 0) - dt);
-      const slide = Math.exp(-(p.isGrounded ? 7 : 1.6) * dt);
-      p.shoveX = (p.shoveX ?? 0) * slide;
-      p.shoveZ = (p.shoveZ ?? 0) * slide;
-      p.x = clamp(p.x + (p.vx + p.shoveX) * dt, WORLD_PLAY_BOUNDS.minX, WORLD_PLAY_BOUNDS.maxX);
-      p.z = clamp(p.z + (p.vz + p.shoveZ) * dt, WORLD_PLAY_BOUNDS.minZ, WORLD_PLAY_BOUNDS.maxZ);
-      if (sim.player.isGrounded) {
-        sim.player.walkCycle += Math.hypot(sim.player.vx, sim.player.vz) * dt * 1.6;
-      }
-
-      separateExpress(sim.player, 0.54, trainAt);
-      // Every vehicle is solid on foot. Moving ones hurt and throw Nurislam clear.
-      stepRoadContact(sim);
-      for (const box of collisionIndex(sim.aabbs).at(sim.player.x, sim.player.z)) {
-        if (standsOn(box, sim.player.y)) continue;
-        const res = resolveCircleAABBCollision(
-          sim.player.x,
-          sim.player.z,
-          sim.player.vx,
-          sim.player.vz,
-          0.55,
-          box
-        );
-        sim.player.x = res.x;
-        sim.player.z = res.z;
-      }
-    }
-
-    stepHeight(sim, input, dt, (amount) => applyDamageToPlayer(sim, amount));
-  }
+  } else input = stepOnFoot(sim, input, dt, punchWithF, trainAt);
 
   if (drivenCar && input.talkJustPressed) interactStreet(sim, () => saveSafehouseProgress(sim));
   stepStreet(sim, input, dt, (heat) => addWantedHeat(sim, heat));
@@ -2134,6 +2082,414 @@ export function stepSimulation(sim: WorldSimState, input: InputState, rawDt: num
   }
 }
 
+/**
+ * Everything on foot: jumping, sitting, talking, walking and fighting. Returns the keys that are
+ * left for the weapons: none while he is busy, and the trigger when F was pressed with a gun out.
+ */
+function stepOnFoot(
+  sim: WorldSimState,
+  input: InputState,
+  dt: number,
+  punchWithF: boolean,
+  trainAt: ReturnType<typeof trainDistance>
+): InputState {
+  // On-foot movement + Jump [Space] + Sit [Ctrl] + Interact [E] + Hit [F / Q / Click]
+  const feet = footingOf(sim.player);
+  feet.landed += dt;
+  if (sim.player.greetTimer > 0) {
+    sim.player.greetTimer = Math.max(0, sim.player.greetTimer - dt);
+  }
+
+  // Down on the ground, or busy with a car door: no other keys count.
+  const down = sim.player.tumble;
+  if (down) {
+    down.age += dt;
+    down.left -= dt;
+    if (down.left <= 0) sim.player.tumble = undefined;
+  }
+  const busy =
+    !down &&
+    stepBoarding(
+      sim,
+      input,
+      dt,
+      (car) => takeSeat(sim, car),
+      (car, side) => chaseOut(sim, car, side)
+    );
+  if (sim.player.inVehicleId) return input;
+  if (down || busy)
+    input = { ...input, forward: false, backward: false, left: false, right: false, sprint: false, sitJustPressed: false, jumpJustPressed: false, talkJustPressed: false, hitJustPressed: false, heavyJustPressed: false, fire: false, aim: false, precise: false, guard: false, focus: false };
+
+  if (input.sitJustPressed && !inWater(sim.player) && !sim.street.flight.jetpack && sim.player.isGrounded) {
+    if (sim.player.isSitting) {
+      standUp(sim.player);
+      sim.toastText = 'Nurislam stood up.';
+      sim.toastTimer = 1.6;
+    } else if (sim.player.resting) sim.player.resting = undefined;
+    else startResting(sim, input);
+  }
+
+  // Behind the guard the jump key steps out of the way.
+  const evade =
+    !!input.jumpJustPressed &&
+    !!input.guard &&
+    sim.player.isGrounded &&
+    !sim.player.isSitting &&
+    !sim.player.isSprinting &&
+    !inWater(sim.player) &&
+    !sim.street.flight.jetpack &&
+    !feet.windup;
+  if (evade) startDodge(sim, input);
+  if (
+    input.jumpJustPressed &&
+    !evade &&
+    sim.player.isGrounded &&
+    !inWater(sim.player) &&
+    !sim.street.flight.jetpack
+  ) {
+    standUp(sim.player);
+    // The knees bend first. At a run that takes hardly any time.
+    if (!feet.windup) feet.windup = Math.hypot(sim.player.vx, sim.player.vz) > 3 ? 0.05 : 0.1;
+  }
+  if (feet.windup > 0) {
+    feet.windup -= dt;
+    if (feet.windup <= 0 || !sim.player.isGrounded) {
+      if (sim.player.isGrounded) {
+        sim.player.vy = 7.4 + (sim.stats.stamina / 100) * 1.4;
+        sim.player.isGrounded = false;
+      }
+      feet.windup = 0;
+    }
+  }
+
+  if (
+    input.talkJustPressed &&
+    !inWater(sim.player) &&
+    !interactStreet(sim, () => saveSafehouseProgress(sim))
+  ) {
+    const outcome = interactWithNearestNpcOrVenue(sim.player, sim.npcs, sim.cashKzt);
+    const squadCount = sim.npcs.filter((n) => n.recruited).length;
+    if (outcome.cashDelta !== 0) {
+      sim.cashKzt = Math.max(0, sim.cashKzt + outcome.cashDelta);
+    }
+    if (outcome.toastText?.includes('Gym workout complete')) {
+      sim.stats.stamina = Math.min(100, sim.stats.stamina + 12);
+      sim.stats.muscle = Math.min(100, sim.stats.muscle + 10);
+      sim.street.fat = Math.max(0, sim.street.fat - 12);
+      sim.stats.respect = Math.min(100, sim.stats.respect + 4);
+      sim.player.maxHp = 100 + Math.round(sim.stats.stamina * 0.5);
+      sim.player.hp = sim.player.maxHp;
+      sim.toastText = `Gym Workout! Stamina ${sim.stats.stamina}% · Muscle ${sim.stats.muscle}%`;
+      sim.toastTimer = 4.0;
+    } else if (outcome.toastText?.includes('Safehouse saved')) {
+      sim.player.hp = sim.player.maxHp;
+      sim.player.armor = sim.player.maxArmor;
+      sim.timeOfDayHours = (sim.timeOfDayHours + 6) % 24;
+      standDown(sim);
+      saveSafehouseProgress(sim);
+      sim.toastText = outcome.toastText;
+      sim.toastTimer = 4.2;
+    } else {
+      if (outcome.hpRestore >= 30 && outcome.cashDelta < 0)
+        sim.street.fat = Math.min(100, sim.street.fat + 6);
+      if (outcome.hpRestore > 0) {
+        sim.player.hp = Math.min(sim.player.maxHp, sim.player.hp + outcome.hpRestore);
+      }
+      if (outcome.toastText) {
+        sim.toastText =
+          squadCount > 0 && outcome.scoreBonus > 0
+            ? `${outcome.toastText} (+${squadCount * 250} Squad Bonus!)`
+            : outcome.toastText;
+        sim.toastTimer = 4.0;
+      }
+    }
+    if (outcome.scoreBonus > 0) {
+      sim.score += outcome.scoreBonus + squadCount * 250;
+      if (squadCount > 0) {
+        sim.stats.respect = Math.min(100, sim.stats.respect + 3);
+      }
+    }
+    if (outcome.dialogue) {
+      sim.activeDialogue = outcome.dialogue;
+    }
+  }
+
+  const moveFwd = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
+  const turnDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+
+  if (moveFwd !== 0 && sim.player.isSitting) standUp(sim.player);
+  const { resting } = sim.player,
+    toBench = !busy && !down && stepResting(sim, input, dt);
+
+  if (toBench) {
+    cancelMelee(sim.combat);
+    sim.player.isSprinting = false;
+    if (sim.player.resting) keepOut(sim, trainAt, resting?.bench.id);
+  } else if (busy) {
+    // The way to the car door is found in boarding.ts. Walls count all the same.
+    cancelMelee(sim.combat);
+    sim.player.isSprinting = false;
+    keepOut(sim, trainAt);
+  } else if (sim.player.isSitting) {
+    cancelMelee(sim.combat);
+    sim.player.vx = 0;
+    sim.player.vz = 0;
+    sim.player.isSprinting = false;
+    sim.player.hp = Math.min(sim.player.maxHp, sim.player.hp + dt * 2.5);
+  } else {
+    // Normal third-person controls stay live through windup, impact and recovery.
+    // While aiming with the mouse, A and D step sideways.
+    const p = sim.player,
+      turning = steer(feet, input.precise || sim.combat.dodge ? 0 : turnDir, dt);
+    p.yaw = normalizeAngle(p.yaw - turning);
+    p.isSprinting = Boolean(input.sprint && moveFwd !== 0);
+    // With a gun out, Punch and F pull the trigger instead.
+    const gun = armed(sim.street.arms) || sim.street.arms.held === 'spray';
+    if (feet.windup > 0) cancelMelee(sim.combat);
+    else
+      stepMelee(sim, gun ? { ...input, hitJustPressed: false } : input, dt, punchWithF && !gun, (heat) =>
+        addWantedHeat(sim, heat)
+      );
+    if (gun && punchWithF) input = { ...input, hitJustPressed: true };
+    const sprintBonus = (sim.stats.muscle / 100) * 3.4 - (Math.max(0, sim.street.fat - 10) / 90) * 2.6;
+    const wet = inWater(p);
+    const walkSpeed = wet
+      ? input.sprint
+        ? 4.65
+        : 2.75
+      : p.isSprinting
+        ? 10.5 + sprintBonus
+        : sim.combat.guard
+          ? 3.8
+          : // A kick needs one foot on the ground.
+            sim.combat.swing && KICKING.has(sim.combat.swing.kind)
+            ? 2.4
+            : sim.street.arms.aiming
+            ? 3.9
+            : input.walk
+              ? PACE.walk
+              : moveFwd < 0 && !input.precise
+                ? PACE.back
+                : PACE.jog;
+    const air = airSpeed(sim, !!input.sprint);
+    const burst = moveFwd > 0 && !air ? lungeSpeed(sim, walkSpeed, dt) : walkSpeed;
+    const speed = air ?? Math.min(burst, walkSpeed + 9) * recovery(feet);
+    // A canopy always glides forward. W dives, S brakes.
+    const drive = sim.street.flight.canopy ? 1 + moveFwd * 0.45 : moveFwd;
+    const strafe = input.precise ? turnDir : 0;
+    const long = Math.max(1, Math.hypot(drive, strafe)),
+      s = Math.sin(p.yaw),
+      c = Math.cos(p.yaw);
+    accelerate(
+      p,
+      ((s * drive - c * strafe) * speed) / long,
+      ((c * drive + s * strafe) * speed) / long,
+      air !== null ? 'glide' : wet ? 'water' : !p.isGrounded ? 'air' : burst > walkSpeed ? 'burst' : 'ground',
+      dt
+    );
+    // Momentum never carries a fighter through the person in front.
+    if (burst < walkSpeed) {
+      const ahead = p.vx * s + p.vz * c;
+      if (ahead > burst) {
+        p.vx -= s * (ahead - burst);
+        p.vz -= c * (ahead - burst);
+      }
+    }
+    const step = dodgeSpeed(sim);
+    if (step) Object.assign(p, step);
+    p.carHitCooldown = Math.max(0, (p.carHitCooldown ?? 0) - dt);
+    const slide = Math.exp(-(p.isGrounded ? (down ? 2.3 : 7) : 1.6) * dt);
+    p.shoveX = (p.shoveX ?? 0) * slide;
+    p.shoveZ = (p.shoveZ ?? 0) * slide;
+    const nextX = clamp(p.x + (p.vx + p.shoveX) * dt, WORLD_PLAY_BOUNDS.minX, WORLD_PLAY_BOUNDS.maxX),
+      nextZ = clamp(p.z + (p.vz + p.shoveZ) * dt, WORLD_PLAY_BOUNDS.minZ, WORLD_PLAY_BOUNDS.maxZ);
+    // The high end of a stunt ramp is a wall. Its low end is a slope.
+    if (rampAt(nextX, nextZ) > p.y + STEP_UP && rampAt(p.x, p.z) <= p.y + STEP_UP) p.vx = p.vz = 0;
+    else {
+      p.x = nextX;
+      p.z = nextZ;
+    }
+    if (sim.player.isGrounded) {
+      sim.player.walkCycle += Math.hypot(sim.player.vx, sim.player.vz) * dt * 1.6;
+    }
+
+    keepOut(sim, trainAt);
+  }
+
+  stepHeight(sim, input, dt, (amount) => applyDamageToPlayer(sim, amount));
+  return input;
+}
+
+/** Trains, cars and walls are solid for somebody on foot. */
+function keepOut(sim: WorldSimState, trainAt: ReturnType<typeof trainDistance>, except?: string) {
+  separateExpress(sim.player, 0.54, trainAt);
+  // Every vehicle is solid on foot. Moving ones hurt and throw Nurislam clear.
+  stepRoadContact(sim);
+  for (const box of collisionIndex(sim.aabbs).at(sim.player.x, sim.player.z)) {
+    if (box.id === except || standsOn(box, sim.player.y)) continue;
+    const res = resolveCircleAABBCollision(
+      sim.player.x,
+      sim.player.z,
+      sim.player.vx,
+      sim.player.vz,
+      0.55,
+      box
+    );
+    // A wall takes the speed that runs into it, so the feet do not keep running on the spot.
+    const dx = res.x - sim.player.x,
+      dz = res.z - sim.player.z,
+      d = Math.hypot(dx, dz);
+    if (d > 1e-6) {
+      const into = (sim.player.vx * dx + sim.player.vz * dz) / d;
+      if (into < 0) {
+        sim.player.vx -= (dx / d) * into;
+        sim.player.vz -= (dz / d) * into;
+      }
+    }
+    sim.player.x = res.x;
+    sim.player.z = res.z;
+  }
+}
+
+/** The driver of a car in traffic leaves by the other door and runs. */
+function chaseOut(sim: WorldSimState, car: VehicleState, side: 1 | -1) {
+  if (VEHICLE_SPECS[car.specId].twoWheels || car.specId === 'city_bus') return;
+  const { stand } = cabOf(car.specId),
+    at = onCar(car, -side * (stand.x + 0.1), stand.z);
+  if (!clearReach(sim, car, at, 0.25, car.id) || isPointInTalasRiver(at.x, at.z, 0.6)) return;
+  // The same car always has the same driver. The number is far beyond those of the passers-by.
+  let id = 0;
+  for (const c of car.id) id = (id * 31 + c.charCodeAt(0)) % 99991;
+  id += 1e6;
+  if (sim.npcs.some((n) => n.routeId === id)) return;
+  const n = resident(id, at, car.yaw - (side * Math.PI) / 2, [at]);
+  n.name = 'Driver';
+  n.emerging = { car: car.id, left: 0.45 };
+  n.reaction = fright(n, 9);
+  sim.npcs.push(n);
+}
+/** Friends get out by their own doors. */
+function letOut(sim: WorldSimState, car: VehicleState) {
+  const places = placesOf(car.specId),
+    riders = sim.npcs.filter((n) => n.inPlayerVehicle && n.recruited);
+  riders.forEach((n, i) => {
+    n.inPlayerVehicle = false;
+    const place = places[i % Math.max(1, places.length)],
+      out = VEHICLE_SPECS[car.specId].width / 2 + 0.55;
+    const spot = [place?.side ?? -1, -(place?.side ?? -1)]
+      .map((s) => onCar(car, s * out, (place?.z ?? 0) - 0.1))
+      .find((q) => clearReach(sim, car, q, 0.2, car.id));
+    if (!spot) return;
+    Object.assign(n, { x: spot.x, z: spot.z, yaw: car.yaw, emerging: { car: car.id, left: 0.45 + i * 0.12 } });
+  });
+}
+
+/** Behind the wheel. Taking somebody else's car is noticed. */
+function takeSeat(sim: WorldSimState, car: VehicleState) {
+  if (car.aiRole === 'police' || (car.specId === 'patrol_cruiser' && car.aiRole === 'traffic'))
+    addWantedHeat(sim, 36);
+  else if (car.aiRole === 'traffic') addWantedHeat(sim, 18);
+  car.patrol = undefined;
+  car.occupiedByPlayer = true;
+  car.aiRole = 'none';
+  const p = sim.player;
+  p.inVehicleId = car.id;
+  p.y = 0;
+  p.vy = 0;
+  p.isGrounded = true;
+  p.isSitting = false;
+  p.sitBenchLabel = null;
+  sim.toastText = `Entered ${vehicleSpec(car).name}`;
+  sim.toastTimer = 2.2;
+  sim.events.push({ type: 'enter_vehicle', x: car.x, z: car.z, intensity: 1 });
+}
+/** Step out on a free side, or fall out of a fast car. */
+function leaveCar(sim: WorldSimState, car: VehicleState, input: InputState) {
+  // Check the entire exit path. Checking only its endpoint let players
+  // step straight through thin storefront walls when parking at the curb.
+  const spec = vehicleSpec(car),
+    { stand } = cabOf(spec.id),
+    p = sim.player,
+    bus = spec.id === 'city_bus',
+    side = bus ? spec.width * 0.95 + 0.6 : spec.width / 2 + (spec.twoWheels ? 0.4 : 0.72),
+    end = spec.length * 0.5 + 0.8;
+  // The driver sits on the left. The doors of a bus open to the pavement.
+  const exit = [
+    ...(bus
+      ? [
+          [-side, spec.length * 0.5 - 0.92],
+          [-side, 1.015],
+        ]
+      : [
+          [side, stand.z],
+          [-side, stand.z],
+        ]),
+    [-side, 0],
+    [side, 0],
+    [0, -end],
+    [0, end],
+  ]
+    .map(([u, v]) => ({ ...onCar(car, u, v), u }))
+    .find(
+      (q) =>
+        q.x >= WORLD_PLAY_BOUNDS.minX &&
+        q.x <= WORLD_PLAY_BOUNDS.maxX &&
+        q.z >= WORLD_PLAY_BOUNDS.minZ &&
+        q.z <= WORLD_PLAY_BOUNDS.maxZ &&
+        !isPointInTalasRiver(q.x, q.z, 0.55) &&
+        clearReach(sim, car, q, 0.55, car.id)
+    );
+  if (!exit) {
+    sim.toastText = 'No room to exit. Move the car a little.';
+    sim.toastTimer = 1.6;
+    return;
+  }
+  const speed = Math.hypot(car.vx, car.vz);
+  car.occupiedByPlayer = false;
+  car.throttle = 0;
+  p.inVehicleId = null;
+  p.x = exit.x;
+  p.y = 0;
+  p.z = exit.z;
+  for (const box of collisionIndex(sim.aabbs).at(p.x, p.z)) {
+    const res = resolveCircleAABBCollision(p.x, p.z, 0, 0, 0.42, box);
+    p.x = res.x;
+    p.z = res.z;
+  }
+  p.x = resolveRiverCollision(p.x, p.z, 0, 0, 0.5)?.x ?? p.x;
+  p.yaw = car.yaw;
+  p.vx = p.vy = p.vz = 0;
+  p.isGrounded = true;
+  p.isSitting = false;
+  p.sitBenchLabel = null;
+  if (speed > BAIL_SPEED && Math.abs(exit.u) > 0.1) {
+    // The ground is not moving, he is.
+    const out = Math.sign(exit.u) * 2.2;
+    knockDown(sim, car.vx * 0.86 + Math.cos(car.yaw) * out, car.vz * 0.86 - Math.sin(car.yaw) * out, 0);
+    p.tumble!.car = car.id;
+    p.carHitCooldown = 0.7;
+  } else if (Math.abs(exit.u) > 0.1) startLeaving(sim, car, exit.u > 0 ? 1 : -1, input);
+  if (!p.tumble) letOut(sim, car);
+  sim.events.push({ type: 'exit_vehicle', x: p.x, z: p.z, intensity: 1 });
+}
+/** Off his feet. The body keeps its speed and slides until it stops, then he gets up. */
+export function knockDown(sim: WorldSimState, vx: number, vz: number, vy: number) {
+  const p = sim.player,
+    speed = Math.hypot(vx, vz);
+  p.boarding = undefined;
+  p.isSitting = false;
+  p.sitBenchLabel = null;
+  p.vx = p.vz = 0;
+  p.shoveX = vx;
+  p.shoveZ = vz;
+  if (vy > 0) {
+    p.vy = vy;
+    p.isGrounded = false;
+  }
+  p.tumble = { age: 0, left: Math.min(2.7, 1.55 + speed * 0.055 + vy * 0.05) };
+  cancelMelee(sim.combat);
+}
+
 /** Over the handlebars. */
 function throwRider(sim: WorldSimState, bike: VehicleState) {
   const p = sim.player;
@@ -2142,10 +2498,8 @@ function throwRider(sim: WorldSimState, bike: VehicleState) {
   p.x = bike.x - Math.cos(bike.yaw) * 0.9;
   p.z = bike.z + Math.sin(bike.yaw) * 0.9;
   p.y = 0.5;
-  p.vy = 5;
-  p.isGrounded = false;
-  p.shoveX = Math.sin(bike.yaw) * -5;
-  p.shoveZ = Math.cos(bike.yaw) * -5;
+  p.yaw = bike.yaw;
+  knockDown(sim, Math.sin(bike.yaw) * -5, Math.cos(bike.yaw) * -5, 5);
   applyDamageToPlayer(sim, 16);
   sim.events.push({ type: 'player_hit', x: p.x, z: p.z, intensity: 10 });
   sim.toastText = 'Wipeout!';
@@ -2179,11 +2533,17 @@ function stepRoadContact(sim: WorldSimState) {
     if (closing < 3.4 || (p.carHitCooldown ?? 0) > 0) continue;
     p.carHitCooldown = 1.1;
     applyDamageToPlayer(sim, Math.min(75, Math.round((closing - 2) * 3.2)));
-    const throwSpeed = Math.min(13, 3.5 + closing * 0.62);
-    p.shoveX = (dx / d) * throwSpeed;
-    p.shoveZ = (dz / d) * throwSpeed;
-    p.vy = Math.min(5.4, 2.2 + closing * 0.2);
-    p.isGrounded = false;
+    const throwSpeed = Math.min(13, 3.5 + closing * 0.62),
+      up = Math.min(5.4, 2.2 + closing * 0.2);
+    p.boarding = undefined;
+    // A bump makes him stumble, a real hit takes him off his feet.
+    if (closing > 7.5) knockDown(sim, (dx / d) * throwSpeed, (dz / d) * throwSpeed, up);
+    else {
+      p.shoveX = (dx / d) * throwSpeed;
+      p.shoveZ = (dz / d) * throwSpeed;
+      p.vy = up;
+      p.isGrounded = false;
+    }
     cancelMelee(sim.combat);
     sim.combat.hurt = 0.4;
     sim.cameraTrauma = Math.min(1, sim.cameraTrauma + 0.55);
@@ -2232,12 +2592,7 @@ export function buildHudSnapshot(sim: WorldSimState): HudSnapshot {
     const fz = Math.cos(car.yaw);
     const fwd = car.vx * fx + car.vz * fz;
     if (fwd < -0.6) gear = 'R';
-    else if (speedKmh < 3) gear = '1';
-    else if (speedKmh < 32) gear = '1';
-    else if (speedKmh < 62) gear = '2';
-    else if (speedKmh < 94) gear = '3';
-    else if (speedKmh < 122) gear = '4';
-    else gear = '5';
+    else gear = String(gearAt(speedKmh));
   }
 
   let nearbyVehiclePrompt: string | null = null;

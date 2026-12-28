@@ -1,28 +1,26 @@
 import type { Division } from './response';
 import * as THREE from 'three';
-import { Sculpt, tint, type Ring } from './sculpt';
+import { ANKLE, at, boneGroups, OFFSET, REST, type Side } from './motion/skeleton';
+import type { Cloth } from './motion/skin';
+import { Sculpt, tint, type P, type Ring } from './sculpt';
 import { paintTexture, type ProceduralTextureSet } from './textures';
 import type { NpcAppearanceId } from './types';
 export type FaceMood = 'happy' | 'cheerful' | 'calm';
 
 export interface CharacterVisualRig {
-  service?: { gun: THREE.Group; flash: THREE.Mesh; trace: THREE.Mesh };
+  service?: { gun: THREE.Group };
+  /** Colour of the bare skin. */
+  skin: number;
   root: THREE.Group;
-  upperBody: THREE.Group;
-  headGroup: THREE.Group;
+  /** One group per joint, in the order of BONES in motion/skeleton.ts. */
+  bones: THREE.Group[];
+  /** What the skin follows. The trunk has its own groups, so it can be broader than its bones. */
+  flesh: THREE.Group[];
   faceMat: THREE.MeshBasicMaterial;
   baseMood: FaceMood;
   emotionSprite: THREE.Sprite;
   nameSprite?: THREE.Sprite;
   shadowDisc: THREE.Mesh;
-  leftLeg: THREE.Group;
-  rightLeg: THREE.Group;
-  leftShin: THREE.Group;
-  rightShin: THREE.Group;
-  leftArm: THREE.Group;
-  rightArm: THREE.Group;
-  leftForearm: THREE.Group;
-  rightForearm: THREE.Group;
 }
 
 interface CharacterAppearanceSpec {
@@ -297,13 +295,10 @@ function expressionSurface(rings: Ring[]) {
 function hairAndFace(
   spec: CharacterAppearanceSpec,
   id: Identity,
-  part: THREE.Group,
-  mat: THREE.Material,
-  faceMat: THREE.MeshBasicMaterial,
-  shadows: boolean
+  head: Sculpt,
+  faceMat: THREE.MeshBasicMaterial
 ) {
-  const head = new Sculpt(),
-    skin = spec.skinColor,
+  const skin = spec.skinColor,
     hair = spec.hairColor;
   const officer = id === 'officer',
     cap = spec.hairStyle === 'cap',
@@ -349,7 +344,6 @@ function hairAndFace(
   }
   const face = new THREE.Mesh(expressionSurface(rings), faceMat);
   face.name = 'Expression';
-  part.add(face);
   // Shaped nape, temple locks and a layered crown give each silhouette its own profile.
   head.loft(
     hair,
@@ -460,10 +454,10 @@ function hairAndFace(
     }
     head.box(ink, 0, 0.017, 0.141, 0.018, 0.008, 0.009);
   }
-  head.mount(part, mat, 'Portrait', shadows);
+  return face;
 }
 
-function outfit(id: Identity, spec: CharacterAppearanceSpec, b: Sculpt) {
+function outfit(id: Identity, spec: CharacterAppearanceSpec, b: Sculpt, bag: Sculpt) {
   const jacket = spec.jacketColor,
     accent = spec.shirtAccentColor ?? cream;
   const police = id === 'officer',
@@ -476,27 +470,54 @@ function outfit(id: Identity, spec: CharacterAppearanceSpec, b: Sculpt) {
     spec.pantsColor,
     [
       [0.78, 0.171, 0.129],
-      [0.854, 0.203, 0.135],
+      [0.854, long ? 0.192 : 0.203, long ? 0.127 : 0.135],
       [0.948, 0.169, 0.118],
     ],
     10,
     0.79
   );
-  b.loft(
-    jacket,
-    [
-      [low, long ? 0.224 : 0.186, 0.128, 0, 0, 0.72],
-      [low + 0.056, long ? 0.214 : 0.207, 0.147, 0, 0, 0.87],
-      [1.027, 0.19, 0.138],
-      [1.121, 0.192, 0.125],
-      [1.274, 0.218, 0.145, 0, 0, 1.09],
-      [1.371, 0.234, 0.133],
-      [1.428, 0.191, 0.109],
-      [1.454, 0.099, 0.094],
-    ],
-    12,
-    0.73
-  );
+  const shell: Ring[] = [
+    [low, long ? 0.238 : 0.186, long ? 0.141 : 0.128, 0, 0, 0.72],
+    [low + 0.056, long ? 0.227 : 0.207, long ? 0.157 : 0.147, 0, 0, 0.87],
+    // A long coat hangs clear of the hips.
+    ...(long ? [[0.86, 0.223, 0.157, 0, 0, 0.95] as Ring] : []),
+    [1.027, 0.19, 0.138],
+    [1.121, 0.192, 0.125],
+    [1.274, 0.218, 0.145, 0, 0, 1.09],
+    [1.371, 0.234, 0.133],
+    [1.428, 0.191, 0.109],
+    [1.454, 0.099, 0.094],
+  ];
+  b.loft(jacket, shell, 12, 0.73);
+  /** How far the cloth stands out in front, at a height and a distance from the middle. */
+  const front = (y: number, x = 0) => {
+    let i = 1;
+    while (i < shell.length - 1 && shell[i][0] < y) i++;
+    const [y0, w0, d0] = shell[i - 1],
+      [y1, w1, d1] = shell[i],
+      t = Math.min(1, Math.max(0, (y - y0) / (y1 - y0))),
+      w = w0 + (w1 - w0) * t;
+    return (d0 + (d1 - d0) * t) * (1 - Math.min(1, Math.abs(x) / w) ** 2.74) ** 0.365;
+  };
+  /** A narrow strip along a line on the front that follows the cloth. Its hidden back is left out. */
+  const strip = (c: number, x0: number, y0: number, x1: number, y1: number, wide: number, thick: number, lift = 0) => {
+    const n = Math.max(2, Math.round(Math.hypot(x1 - x0, y1 - y0) / 0.075)),
+      turn = Math.atan2(x0 - x1, y1 - y0),
+      u = (Math.cos(turn) * wide) / 2,
+      v = (Math.sin(turn) * wide) / 2;
+    /** Corner at the start of piece `i`: side of the strip, and in front or on the cloth. */
+    const corner = (i: number, side: number, out: number): P => {
+      const x = x0 + ((x1 - x0) * i) / n,
+        y = y0 + ((y1 - y0) * i) / n;
+      return [x + u * side, y + v * side, front(y, x) + lift + (out ? thick : -0.004)];
+    };
+    for (let i = 0; i < n; i++) {
+      b.quad(c, corner(i, -1, 1), corner(i, 1, 1), corner(i + 1, 1, 1), corner(i + 1, -1, 1));
+      if (thick < 0.008) continue;
+      b.quad(c, corner(i, 1, 1), corner(i, 1, 0), corner(i + 1, 1, 0), corner(i + 1, 1, 1));
+      b.quad(c, corner(i, -1, 0), corner(i, -1, 1), corner(i + 1, -1, 1), corner(i + 1, -1, 0));
+    }
+  };
   b.loft(
     spec.skinColor,
     [
@@ -518,15 +539,15 @@ function outfit(id: Identity, spec: CharacterAppearanceSpec, b: Sculpt) {
   b.loft(
     tint(jacket, 0.5),
     [
-      [low - 0.005, long ? 0.226 : 0.19, 0.132],
-      [low + 0.038, long ? 0.226 : 0.205, 0.146],
+      [low - 0.005, long ? 0.24 : 0.19, long ? 0.145 : 0.132],
+      [low + 0.038, long ? 0.236 : 0.205, long ? 0.157 : 0.146],
     ],
     12,
     0.73
   );
   if (hood) {
     b.oval(tint(jacket, 0.77), 0, 1.368, -0.101, 0.198, 0.128, 0.12, 10);
-    for (const s of [-1, 1]) b.box(cream, 0.048 * s, 1.318, 0.148, 0.01, 0.197, 0.009, 0, 0, s * -0.08);
+    for (const s of [-1, 1]) strip(cream, 0.04 * s, 1.22, 0.056 * s, 1.416, 0.01, 0.009, 0.002);
     b.loft(
       tint(jacket, 0.79),
       [
@@ -576,16 +597,23 @@ function outfit(id: Identity, spec: CharacterAppearanceSpec, b: Sculpt) {
   } else {
     const panel = long || id === 'dimash';
     if (panel) {
-      b.tri(accent, [-0.118, 1.424, 0.113], [0, 1.105, 0.159], [0.118, 1.424, 0.113]);
-      for (const s of [-1, 1])
-        b.box(tint(jacket, 0.59), s * 0.069, 1.282, 0.147, 0.044, 0.294, 0.024, 0, 0, -s * 0.32);
+      // What is worn below shows between the lapels.
+      const levels = [1.424, 1.35, 1.27, 1.19, 1.105],
+        half = (y: number) => (0.112 * (y - 1.105)) / 0.319;
+      for (let i = 1; i < levels.length; i++) {
+        const [t, u] = [levels[i - 1], levels[i]],
+          p = (x: number, y: number): P => [x, y, front(y, x) + 0.004];
+        b.quad(accent, p(half(t), t), p(-half(t), t), p(-half(u), u), p(half(u), u));
+      }
+      for (const s of [-1, 1]) strip(tint(jacket, 0.59), s * 0.022, 1.14, s * 0.114, 1.422, 0.044, 0.02);
     }
-    b.box(tint(jacket, 0.41), 0, 1.141, 0.144, 0.02, 0.506, 0.017);
-    b.box(0xdfceb9, 0, 1.143, 0.155, 0.005, 0.49, 0.006);
+    // The zip bends with the jacket.
+    strip(tint(jacket, 0.41), 0, 0.888, 0, 1.394, 0.02, 0.013);
+    strip(0xdfceb9, 0, 0.898, 0, 1.388, 0.005, 0.006, 0.008);
     for (const s of [-1, 1]) {
       b.box(tint(jacket, 0.51), s * 0.126, 1.023, 0.132, 0.023, 0.131, 0.018, 0, 0, -s * 0.44);
       if (sport) b.box(accent, s * 0.123, 1.33, 0.136, 0.115, 0.022, 0.024, 0, 0, -s * 0.19);
-      if (long) b.box(0xf4cd71, 0, 1.067 + 0.051 * s, 0.16, 0.017, 0.017, 0.008);
+      if (long) b.box(0xf4cd71, 0.018, 1.067 + 0.051 * s, front(1.067 + 0.051 * s) + 0.01, 0.017, 0.017, 0.008);
     }
   }
   if (spec.backpackColor !== undefined) {
@@ -595,7 +623,7 @@ function outfit(id: Identity, spec: CharacterAppearanceSpec, b: Sculpt) {
       b.box(tint(pack, 1.5), s * 0.171, 1.394, 0, 0.054, 0.068, 0.242);
       b.box(0xaab6b6, s * 0.149, 1.201, 0.14, 0.052, 0.033, 0.018);
     }
-    b.loft(
+    bag.loft(
       pack,
       [
         [0.917, 0.114, 0.059, -0.204, 0, 0.55],
@@ -607,7 +635,7 @@ function outfit(id: Identity, spec: CharacterAppearanceSpec, b: Sculpt) {
       12,
       0.68
     );
-    b.loft(
+    bag.loft(
       tint(pack, 0.53),
       [
         [0.947, 0.115, 0.032, -0.295],
@@ -618,14 +646,14 @@ function outfit(id: Identity, spec: CharacterAppearanceSpec, b: Sculpt) {
       10,
       0.65
     );
-    b.box(accent, 0, 1.106, -0.343, 0.224, 0.012, 0.006);
-    b.box(0x999da3, 0.08, 1.085, -0.35, 0.014, 0.054, 0.009);
-    b.box(hero ? 0xe68444 : accent, 0, 1.258, -0.318, 0.084, 0.073, 0.014, 0, 0, 0.785);
-    for (const s of [-1, 1]) b.box(pack, 0.012 * s, 1.257, -0.328, 0.008, 0.042, 0.007);
+    bag.box(accent, 0, 1.106, -0.343, 0.224, 0.012, 0.006);
+    bag.box(0x999da3, 0.08, 1.085, -0.35, 0.014, 0.054, 0.009);
+    bag.box(hero ? 0xe68444 : accent, 0, 1.258, -0.318, 0.084, 0.073, 0.014, 0, 0, 0.785);
+    for (const s of [-1, 1]) bag.box(pack, 0.012 * s, 1.257, -0.328, 0.008, 0.042, 0.007);
     if (spec.hasAk47OnBack) {
       // Preserve the existing non-interactive slung prop on Dimash's rig.
       const part = (c: number, u: number, v: number, w: number, h: number, a = 0) =>
-        b.box(c, u * 0.778 - v * 0.628, 1.22 + u * 0.628 + v * 0.778, -0.376, w, h, 0.047, 0, 0, 0.68 + a);
+        bag.box(c, u * 0.778 - v * 0.628, 1.22 + u * 0.628 + v * 0.778, -0.376, w, h, 0.047, 0, 0, 0.68 + a);
       part(ink, 0, 0, 0.69, 0.059);
       part(0x6e3822, -0.285, -0.014, 0.204, 0.084);
       part(0x975437, 0.17, 0.014, 0.16, 0.07);
@@ -653,12 +681,26 @@ function buildHuman(
         }
       : normal;
   const root = new THREE.Group(),
-    upperBody = new THREE.Group(),
-    headGroup = new THREE.Group();
+    bones = boneGroups();
   root.name = id;
-  upperBody.name = 'Spine';
-  headGroup.name = 'Head';
+  root.add(bones[0]);
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.83, side: THREE.DoubleSide });
+  // Fresnel rim light, scattering under the skin and folds in the cloth: render/atmosphere.ts
+  mat.defines = { ...mat.defines, TZ_SKIN: 1, TZ_RIM: '1.' };
+  // The trunk can be broader or stouter than its bones without pulling the arms along.
+  const flesh = bones.map((bone, i) => {
+    if (i > at.chest) return bone;
+    const g = new THREE.Group();
+    g.name = bone.name + ' flesh';
+    bone.add(g);
+    return g;
+  });
+  /** Hang a piece of clothing on a bone. `y` and `z` say where its own origin lies in the rest pose. */
+  const wear = (b: Sculpt, bone: number, cloth: Cloth, side: Side, name: string, x = 0, y = 0, z = 0) => {
+    const mesh = b.mount(flesh[bone], mat, name, shadows);
+    mesh.position.set(x, y, z).sub(REST[bone]);
+    mesh.userData.part = { cloth, side };
+  };
   const faceMat = new THREE.MeshBasicMaterial({
     map: moodToFaceTexture(spec.mood, textures),
     transparent: true,
@@ -666,11 +708,17 @@ function buildHuman(
     polygonOffset: true,
     polygonOffsetFactor: -1,
   });
-  headGroup.position.set(0, 1.626, 0.017);
-  hairAndFace(spec, id, headGroup, mat, faceMat, shadows);
-  const torso = new Sculpt();
-  outfit(id, spec, torso);
-  torso.mount(upperBody, mat, 'Outerwear', shadows);
+  const portrait = new Sculpt();
+  const face = hairAndFace(spec, id, portrait, faceMat);
+  wear(portrait, at.head, 'head', 0, 'Portrait', 0, 1.626, 0.017);
+  face.position.set(0, 1.626, 0.017).sub(REST[at.head]);
+  bones[at.head].add(face);
+  const torso = new Sculpt(),
+    bag = new Sculpt();
+  outfit(id, spec, torso, bag);
+  const long = id === 'citizen_sand' || id === 'citizen_burgundy';
+  wear(torso, at.chest, long ? 'coat' : 'torso', 0, 'Outerwear');
+  if (spec.backpackColor !== undefined) wear(bag, at.chest, 'pack', 0, 'Backpack');
   const police = id === 'officer';
   if (police) {
     const label = makeNpcNameSprite(
@@ -688,22 +736,19 @@ function buildHuman(
       new THREE.PlaneGeometry(0.32, 0.093),
       new THREE.MeshBasicMaterial({ map: label.material.map, transparent: true, depthWrite: false })
     );
-    stamp.position.set(0, 1.288, -0.166);
+    stamp.position.set(0, 1.288, -0.17).sub(REST[at.chest]);
     stamp.rotation.y = Math.PI;
-    upperBody.add(stamp);
+    flesh[at.chest].add(stamp);
     label.material.dispose();
   }
   const accent = spec.shirtAccentColor ?? cream;
-  function arm(s: number) {
-    const root = new THREE.Group(),
-      joint = new THREE.Group();
-    root.name = s < 0 ? 'Arm.L' : 'Arm.R';
-    joint.name = s < 0 ? 'Forearm.L' : 'Forearm.R';
-    root.position.set(0.246 * s, 1.37, 0);
-    joint.position.y = -0.249;
-    root.add(joint);
+  function arm(side: Side) {
+    const s = side ? 1 : -1,
+      root = side ? at.armL : at.armR,
+      { x, y } = REST[root];
     const sleeve = new Sculpt(),
       lower = new Sculpt(),
+      hand = new Sculpt(),
       fabric = spec.jacketColor;
     const varsity = id === 'damir' || id === 'citizen_navy',
       rolled = id === 'dimash' || id === 'citizen_amber';
@@ -711,10 +756,11 @@ function buildHuman(
     sleeve.loft(
       cloth,
       [
-        [-0.281, 0.071, 0.073],
-        [-0.229, 0.076, 0.08],
-        [-0.143, 0.082, 0.089],
-        [-0.031, 0.093, 0.099],
+        [-0.281, 0.07, 0.073],
+        [-0.257, 0.073, 0.076],
+        [-0.229, 0.075, 0.079],
+        [-0.143, 0.081, 0.088],
+        [-0.031, 0.091, 0.099],
         [0.038, 0.079, 0.086],
         [0.07, 0.046, 0.048],
       ],
@@ -735,9 +781,10 @@ function buildHuman(
       rolled ? spec.skinColor : cloth,
       [
         [-0.239, 0.048, 0.054],
-        [-0.19, 0.061, 0.061],
-        [-0.082, 0.076, 0.074],
-        [-0.01, 0.073, 0.078],
+        [-0.19, 0.06, 0.061],
+        [-0.082, 0.074, 0.074],
+        [-0.036, 0.074, 0.077],
+        [-0.01, 0.071, 0.077],
         [0.029, 0.06, 0.063],
       ],
       10
@@ -755,43 +802,60 @@ function buildHuman(
           ],
       9
     );
-    if (s === -1 && spec.backpackColor) lower.box(ink, -0.056, -0.217, 0.003, 0.016, 0.051, 0.054);
-    const hand = police ? ink : spec.skinColor;
-    lower.loft(
-      hand,
+    if (side === 0 && spec.backpackColor) lower.box(ink, -0.056, -0.217, 0.003, 0.016, 0.051, 0.054);
+    // A palm, four fingers in one block that can close to a fist, and the thumb in front.
+    const palm = police ? ink : spec.skinColor;
+    hand.loft(
+      palm,
       [
-        [-0.363, 0.027, 0.039, 0.026],
-        [-0.34, 0.042, 0.056, 0.015],
-        [-0.281, 0.044, 0.062, 0.011],
-        [-0.235, 0.04, 0.047],
+        [-0.078, 0.029, 0.052, 0.008],
+        [-0.062, 0.034, 0.057, 0.008],
+        [-0.03, 0.037, 0.055, 0.005],
+        [0.006, 0.037, 0.044],
       ],
       9,
       0.74
     );
-    lower.oval(hand, -s * 0.028, -0.287, 0.062, 0.025, 0.048, 0.025, 6);
-    sleeve.mount(root, mat, 'Sleeve', shadows);
-    lower.mount(joint, mat, 'Wrist and hand', shadows);
-    root.rotation.z = s * 0.063;
-    joint.rotation.x = -0.14;
-    return [root, joint];
+    hand.loft(
+      tint(palm, 0.97),
+      [
+        [-0.142, 0.014, 0.034, 0.006],
+        [-0.127, 0.021, 0.045, 0.007],
+        [-0.096, 0.026, 0.05, 0.008],
+        [-0.068, 0.029, 0.052, 0.008],
+      ],
+      8,
+      0.7
+    );
+    hand.loft(
+      palm,
+      [
+        [-0.096, 0.011, 0.012, 0.073, -s * 0.016],
+        [-0.078, 0.017, 0.018, 0.069, -s * 0.014],
+        [-0.042, 0.02, 0.022, 0.055, -s * 0.008],
+        [-0.012, 0.014, 0.017, 0.034, 0],
+      ],
+      6
+    );
+    wear(sleeve, root, 'arm', side, 'Sleeve', x, y);
+    wear(lower, root + 1, 'arm', side, 'Forearm', x, REST[root + 1].y);
+    wear(hand, root + 2, 'hand', side, 'Hand', x, REST[root + 2].y);
   }
-  function leg(s: number) {
-    const root = new THREE.Group(),
-      joint = new THREE.Group();
-    root.name = s < 0 ? 'Thigh.L' : 'Thigh.R';
-    joint.name = s < 0 ? 'Shin.L' : 'Shin.R';
-    root.position.set(s * 0.105, 0.84, 0);
-    joint.position.y = -0.39;
-    root.add(joint);
+  function leg(side: Side) {
+    const s = side ? 1 : -1,
+      root = side ? at.legL : at.legR,
+      { x, y } = REST[root];
     const thigh = new Sculpt(),
       shin = new Sculpt(),
+      boot = new Sculpt(),
       c = spec.pantsColor,
       shoe = spec.shoeColor ?? (police ? ink : 0x48362c);
     thigh.loft(
       c,
       [
         [-0.422, 0.074, 0.083],
-        [-0.375, 0.085, 0.095, 0.009],
+        [-0.375, 0.084, 0.093, 0.007],
+        [-0.34, 0.084, 0.091, 0.004],
         [-0.305, 0.083, 0.089],
         [-0.172, 0.096, 0.106],
         [0.004, 0.109, 0.121],
@@ -812,6 +876,7 @@ function buildHuman(
         [-0.254, 0.071, 0.076],
         [-0.149, 0.082, 0.093, -0.013],
         [-0.06, 0.079, 0.085],
+        [-0.02, 0.079, 0.086],
         [0.027, 0.078, 0.085],
       ],
       10,
@@ -825,37 +890,40 @@ function buildHuman(
       ],
       9
     );
-    shin.loft(
+    // The shoe is drawn from the ankle joint, so the foot can roll from heel to toe.
+    const from = ANKLE;
+    boot.loft(
       shoe,
       [
-        [-0.423, 0.088, 0.149, 0.054],
-        [-0.38, 0.086, 0.142, 0.047],
-        [-0.351, 0.076, 0.117, 0.026],
-        [-0.293, 0.069, 0.072, -0.008],
+        [0.027 - from, 0.088, 0.149, 0.054],
+        [0.07 - from, 0.086, 0.142, 0.047],
+        [0.099 - from, 0.076, 0.117, 0.026],
+        [0.157 - from, 0.069, 0.072, -0.008],
       ],
-      10,
+      12,
       0.71
     );
-    shin.loft(
+    boot.loft(
       police ? 0x111821 : 0xe2dccd,
       [
-        [-0.45, 0.084, 0.143, 0.057],
-        [-0.439, 0.09, 0.152, 0.055],
-        [-0.414, 0.09, 0.153, 0.056],
+        [-from, 0.084, 0.143, 0.057],
+        [0.011 - from, 0.09, 0.152, 0.055],
+        [0.036 - from, 0.09, 0.153, 0.056],
       ],
-      10,
+      12,
       0.67
     );
-    shin.box(police ? 0x76869c : spec.jacketColor, s * 0.083, -0.385, 0.048, 0.01, 0.026, 0.116, -0.23);
-    for (let j = 0; j < 3; j++) shin.box(ink, 0, -0.322 - j * 0.014, 0.068 + j * 0.025, 0.084, 0.008, 0.014);
-    thigh.mount(root, mat, 'Trousers', shadows);
-    shin.mount(joint, mat, 'Shoes', shadows);
-    return [root, joint];
+    boot.box(police ? 0x76869c : spec.jacketColor, s * 0.083, 0.065 - from, 0.048, 0.01, 0.026, 0.116, -0.23);
+    for (let j = 0; j < 3; j++)
+      boot.box(ink, 0, 0.128 - from - j * 0.014, 0.068 + j * 0.025, 0.084, 0.008, 0.014);
+    wear(thigh, root, 'leg', side, 'Trousers', x, y);
+    wear(shin, root + 1, 'leg', side, 'Shin', x, REST[root + 1].y);
+    wear(boot, root + 2, 'shoe', side, 'Shoe', x, REST[root + 2].y);
   }
-  const [leftArm, leftForearm] = arm(-1),
-    [rightArm, rightForearm] = arm(1);
-  const [leftLeg, leftShin] = leg(-1),
-    [rightLeg, rightShin] = leg(1);
+  for (const side of [0, 1] as const) {
+    arm(side);
+    leg(side);
+  }
   const shadowDisc = new THREE.Mesh(
     new THREE.PlaneGeometry(1.23, 0.85).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({
@@ -868,33 +936,41 @@ function buildHuman(
   );
   shadowDisc.name = 'Contact';
   shadowDisc.position.y = 0.02;
-  root.add(shadowDisc);
   const emotionSprite = moodSprite();
   let nameSprite: THREE.Sprite | undefined;
   if (spec.badgeText) {
     nameSprite = makeNpcNameSprite(spec.badgeText, spec.badgeAccent ?? '#ffffff');
-    upperBody.add(nameSprite);
+    root.add(nameSprite);
   }
-  upperBody.add(leftArm, rightArm, headGroup, emotionSprite);
-  root.add(upperBody, leftLeg, rightLeg);
+  root.add(shadowDisc, emotionSprite);
   return {
     root,
-    upperBody,
-    headGroup,
+    bones,
+    flesh,
+    skin: spec.skinColor,
     faceMat,
     baseMood: spec.mood,
     emotionSprite,
     nameSprite,
     shadowDisc,
-    leftLeg,
-    rightLeg,
-    leftShin,
-    rightShin,
-    leftArm,
-    rightArm,
-    leftForearm,
-    rightForearm,
   };
+}
+/** Muscle shows in the shoulders, food around the waist. Both 0 to 100. */
+export function shapeBody(rig: CharacterVisualRig, muscle: number, fat: number) {
+  const broad = 1 + muscle * 0.0011,
+    stout = Math.max(0, fat - 10),
+    w = broad + stout * 0.0024,
+    d = 1 + stout * 0.0044;
+  for (const [i, k] of [
+    [at.hips, 0.5],
+    [at.spine, 1],
+    [at.chest, 0.8],
+  ])
+    rig.flesh[i].scale.set(1 + (w - 1) * k, 1, 1 + (d - 1) * k);
+  for (const side of [0, 1] as const) {
+    const i = side ? at.armL : at.armR;
+    rig.bones[i].position.x = OFFSET[i].x + (side ? 1 : -1) * (w - 1) * 0.12;
+  }
 }
 export function buildPlayerCharacterMesh(
   textures: ProceduralTextureSet,
@@ -903,6 +979,10 @@ export function buildPlayerCharacterMesh(
 ) {
   return buildHuman('nurislam', textures, castShadows, undefined, worn);
 }
+
+// The pistols of all officers and crews are made of the same two materials.
+const BARREL = new THREE.MeshLambertMaterial({ color: 0x242535 }),
+  GRIP = new THREE.MeshLambertMaterial({ color: 0x12111f });
 export function buildNpcCharacterMesh(
   appearance: NpcAppearanceId,
   textures: ProceduralTextureSet,
@@ -919,31 +999,19 @@ export function buildNpcCharacterMesh(
       x: number,
       y: number,
       z: number,
-      color: number
+      metal: THREE.Material
     ) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color }));
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), metal);
       m.position.set(x, y, z);
       parent.add(m);
     };
     const gun = new THREE.Group();
-    gun.position.set(0, -0.275, 0.015);
-    box(gun, 0.071, 0.23, 0.085, 0, -0.055, 0.071, 0x242535);
-    box(gun, 0.066, 0.092, 0.127, 0, 0.012, -0.013, 0x12111f);
-    rig.leftForearm.add(gun);
-    const flash = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.145),
-      new THREE.MeshBasicMaterial({ color: 0xffdc63, toneMapped: false })
-    );
-    flash.position.set(0, -0.243, 0.068);
-    gun.add(flash);
-    const trace = new THREE.Mesh(
-      new THREE.BoxGeometry(0.026, 0.026, 1).translate(0, 0, 0.5),
-      new THREE.MeshBasicMaterial({ color: 0xffeb8b, transparent: true, opacity: 0.85, toneMapped: false })
-    );
-    trace.position.set(-0.124, 1.37, 0.8);
-    rig.root.add(trace);
-    gun.visible = flash.visible = trace.visible = false;
-    rig.service = { gun, flash, trace };
+    gun.position.set(0, -0.04, 0.015);
+    box(gun, 0.071, 0.23, 0.085, 0, -0.055, 0.071, BARREL);
+    box(gun, 0.066, 0.092, 0.127, 0, 0.012, -0.013, GRIP);
+    rig.bones[at.handR].add(gun);
+    gun.visible = false;
+    rig.service = { gun };
   }
   return rig;
 }

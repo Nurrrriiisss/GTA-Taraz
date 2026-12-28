@@ -4,12 +4,21 @@ import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
   return {
     publicDir: false as const,
     plugins: [
       react(),
       tailwindcss(),
+      // Commercial recordings for private play-testing must never end up in a public build.
+      {
+        name: 'leave-out-private-songs',
+        apply: 'build',
+        enforce: 'pre',
+        load(id: string) {
+          return mode === 'release' && /music\/temporary\/|game\/arrival\.mp3/.test(id) ? 'export default "";' : null;
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

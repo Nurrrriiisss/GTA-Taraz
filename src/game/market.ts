@@ -1,5 +1,6 @@
 // Everything that takes your money: weapons, clothes, tuning, property and car export.
 import { giveWeapon, holdWeapon, WEAPONS } from './arsenal';
+import { restore } from './damage/state';
 import { vehicleSpec } from './response';
 import { EXPORTS, SPOTS, TAGS, type Spot } from './streetPlaces';
 import { VEHICLE_SPECS } from './tarazMapData';
@@ -330,8 +331,8 @@ export function menuItems(sim: WorldSimState): { title: string; items: MenuItem[
       label: 'Full repair',
       detail: 'Like new',
       price: 1000,
-      disabled: poor(1000) || car.hp >= car.maxHp,
-      state: car.hp >= car.maxHp ? 'Perfect' : undefined,
+      disabled: poor(1000) || (car.hp >= car.maxHp && !car.damage?.version),
+      state: car.hp >= car.maxHp && !car.damage?.version ? 'Perfect' : undefined,
     },
     {
       id: 'tune:engine',
@@ -394,7 +395,10 @@ export function buy(sim: WorldSimState, id: string): boolean {
     const car = playerCar(sim)!;
     const t = (car.tune ??= { engine: 0, nitro: false, armour: false });
     if (kind === 'paint') car.customColor = +a;
-    else if (a === 'repair') car.hp = car.maxHp;
+    else if (a === 'repair') {
+      car.hp = car.maxHp;
+      restore(car);
+    }
     else if (a === 'engine') t.engine++;
     else if (a === 'nitro') t.nitro = true;
     else if (a === 'armour') t.armour = true;

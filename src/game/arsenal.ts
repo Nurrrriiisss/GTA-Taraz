@@ -1,10 +1,13 @@
 // Weapons, hitscan, rockets, burning cars and explosions.
-import { clearReach, moveNpc } from './combat';
+import { clearReach, fright, moveNpc } from './combat';
+import { bulletHole } from './damage/crash';
+import { buffet, burst } from './damage/wear';
 import { vehicleSpec } from './response';
 import { collisionIndex } from './spatial';
+import { carStruck, groundStruck, wallStruck, type Struck } from './surfaces';
 import { inWater } from './talas';
 import type { WorldSimState } from './vehiclePhysics';
-import type { InputState, NpcState, VehicleState } from './types';
+import type { AABB, InputState, NpcState, VehicleState } from './types';
 
 export type WeaponId = 'fists' | 'pistol' | 'smg' | 'shotgun' | 'rifle' | 'rocket' | 'spray';
 export interface WeaponSpec {
@@ -126,6 +129,8 @@ export interface Tracer {
   ty: number;
   tz: number;
   age: number;
+  /** Set when somebody else has fired. */
+  by?: string;
 }
 export interface Rocket {
   x: number;
@@ -159,7 +164,6 @@ export function arsenalState() {
     target: null as string | null,
     tracers: [] as Tracer[],
     rockets: [] as Rocket[],
-    blasts: [] as { x: number; y: number; z: number; age: number; size: number }[],
   };
 }
 export type Arsenal = ReturnType<typeof arsenalState>;
@@ -193,6 +197,8 @@ export interface Hit {
   kind: 'npc' | 'car' | 'wall' | 'none';
   npc?: NpcState;
   car?: VehicleState;
+  /** The wall that was hit. Without one a 'wall' is the ground. */
+  box?: AABB;
   x: number;
   y: number;
   z: number;
@@ -247,7 +253,8 @@ export function trace(
   let d = range,
     kind: Hit['kind'] = 'none',
     npc: NpcState | undefined,
-    car: VehicleState | undefined;
+    car: VehicleState | undefined,
+    box: AABB | undefined;
   if (slope < 0 && -from.y / slope < d) {
     d = -from.y / slope;
     kind = 'wall';
@@ -271,6 +278,7 @@ export function trace(
     if (at < d && from.y + slope * at < b.height) {
       d = at;
       kind = 'wall';
+      box = b;
     }
   }
   for (const v of sim.vehicles) {
@@ -302,6 +310,7 @@ export function trace(
     kind,
     npc: kind === 'npc' ? npc : undefined,
     car: kind === 'car' ? car : undefined,
+    box: kind === 'wall' ? box : undefined,
     d,
     x: from.x + dx * d,
     y: from.y + slope * d,
@@ -343,20 +352,15 @@ export function panic(sim: WorldSimState, x: number, z: number, radius: number) 
     if (Math.hypot(n.x - x, n.z - z) > radius) continue;
     if (n.reaction?.panic) {
       n.reaction.anger = 7;
+      // The next bang keeps those down who are down already.
+      if (n.reaction.cower) n.reaction.rest = Math.max(n.reaction.rest, 1.4);
       continue;
     }
-    n.reaction = {
-      anger: 6 + (n.id.length % 3),
-      rest: 0,
-      wind: 0,
-      swing: 0,
-      moving: true,
-      follow: false,
-      side: n.id.length % 2 ? 1 : -1,
-      pair: false,
-      fleeing: true,
-      panic: true,
-    };
+    // Most people run. Every fifth ducks where they stand and holds their head first.
+    let h = 11;
+    for (const ch of n.id) h = (h * 33 + ch.charCodeAt(0)) % 9973;
+    const cower = h % 5 === 0 && Math.hypot(n.x - x, n.z - z) > 3;
+    n.reaction = fright(n, 6 + (n.id.length % 3), cower ? 2.2 + (h % 7) * 0.3 : 0);
   }
 }
 /** Bullet or blast damage to a person. Returns the wanted heat it is worth. */
@@ -376,7 +380,7 @@ export function wound(
   n.greetPauseTimer = n.pauseTimer = 0;
   if (n.y <= 0.05) {
     n.y = n.vy = n.vx = n.vz = n.rotX = n.rotZ = 0;
-    n.impact = { age: 0, hold: 0, down, push: down ? 0.7 : 0.08 };
+    n.impact = { age: 0, hold: 0, down, push: down ? 0.7 : 0.08, kind: 'shot', from: n.yaw };
     n.knockdownTimer = down && !killed ? 1.95 : 0;
   }
   if (n.officer) {
@@ -415,7 +419,13 @@ function explodeCar(sim: WorldSimState, v: VehicleState) {
   v.y = Math.max(v.y, 0.1);
   if (v.aiRole !== 'target') v.aiRole = v.aiRole === 'police' ? 'police' : 'none';
   v.driver = undefined;
-  blast(sim, v.x, v.y + 0.8, v.z, 7.5, 150, true, v.id);
+  burst(sim, v);
+  const spec = vehicleSpec(v);
+  blast(sim, v.x, v.y + 0.8, v.z, 7.5, 150, true, v.id, {
+    // What burns is petrol, and a bus carries more of it than a motorbike.
+    size: v.specId === 'city_bmx' ? 0.4 : Math.max(0.62, Math.min(1.6, (spec.mass / 1450) ** 0.27)),
+    paint: v.customColor ?? spec.primaryColor,
+  });
 }
 export function blast(
   sim: WorldSimState,
@@ -425,13 +435,12 @@ export function blast(
   radius: number,
   power: number,
   byPlayer: boolean,
-  skip?: string
+  skip?: string,
+  look: { size: number; paint?: number } = { size: 0.85 }
 ) {
-  sim.street.arms.blasts.push({ x, y, z, age: 0, size: radius });
   const p = sim.player,
     away = Math.hypot(p.x - x, p.z - z);
-  sim.events.push({ type: 'explosion', x, z, intensity: radius });
-  sim.cameraTrauma = Math.min(1, sim.cameraTrauma + Math.max(0, 1 - away / 60));
+  sim.events.push({ type: 'explosion', x, y, z, intensity: radius, ...look });
   for (const n of [...sim.npcs]) {
     const d = Math.hypot(n.x - x, n.z - z);
     if (d > radius || n.isDead || n.role === 'friend' || n.inPlayerVehicle) continue;
@@ -456,6 +465,7 @@ export function blast(
       heavy = Math.min(1, 1500 / vehicleSpec(v).mass);
     v.vx += ((v.x - x) / Math.max(1, d)) * 11 * k * heavy;
     v.vz += ((v.z - z) / Math.max(1, d)) * 11 * k * heavy;
+    buffet(sim, v, x, z, k);
     damageCar(sim, v, power * 0.62 * k);
   }
   if (!p.inVehicleId && away < radius && Math.abs(p.y - y) < radius) {
@@ -467,6 +477,15 @@ export function blast(
     p.isGrounded = false;
   }
   panic(sim, x, z, 45);
+}
+
+/** What a shot in this direction has struck, for sparks, splinters and sounds. */
+export function markOf(hit: Hit, yaw: number, pitch: number): Struck | null {
+  const way = { dx: Math.sin(yaw), dz: Math.cos(yaw), slope: Math.tan(pitch) };
+  if (hit.kind === 'none') return null;
+  if (hit.npc) return { surface: 'cloth', x: hit.x, y: hit.y, z: hit.z, nx: -way.dx, ny: 0, nz: -way.dz };
+  if (hit.car) return carStruck(hit.car, hit, way);
+  return hit.box ? wallStruck(hit.box, hit) : groundStruck(hit.x, hit.z);
 }
 
 /** One trigger pull from the player. */
@@ -481,6 +500,14 @@ function shoot(sim: WorldSimState, yaw: number, pitch: number, height: number) {
     y: p.y + height,
     z: p.z + Math.cos(yaw) * (car ? 0 : 0.35) + Math.sin(yaw) * side,
   };
+  // From a car the bullet is seen leaving by the window the hand is in.
+  const vehicle = car ? sim.vehicles.find((v) => v.id === car) : undefined,
+    aim = vehicle ? wrap(yaw - vehicle.yaw) : 0,
+    muzzle = vehicle && aim > -0.7 && !vehicleSpec(vehicle).twoWheels ? vehicleSpec(vehicle).width / 2 + 0.2 : 0,
+    seen = {
+      x: from.x + (vehicle ? Math.cos(vehicle.yaw) * muzzle + Math.sin(yaw) * 0.5 : 0),
+      z: from.z + (vehicle ? -Math.sin(vehicle.yaw) * muzzle + Math.cos(yaw) * 0.5 : 0),
+    };
   a.cooldown = w.every;
   a.flash = 0.055;
   a.recoil = 1;
@@ -488,7 +515,6 @@ function shoot(sim: WorldSimState, yaw: number, pitch: number, height: number) {
   if (!a.endless) a.ammo[a.held]--;
   a.clip--;
   sim.events.push({ type: 'gunshot', x: p.x, z: p.z, intensity: WEAPONS.indexOf(w) });
-  sim.cameraTrauma = Math.min(0.42, sim.cameraTrauma + (w.pellets ? 0.2 : w.auto ? 0.05 : 0.09));
   let heat = 0;
   if (a.held === 'rocket') {
     const c = Math.cos(pitch);
@@ -508,7 +534,7 @@ function shoot(sim: WorldSimState, yaw: number, pitch: number, height: number) {
       const sy = yaw + (sim.street.random() - 0.5) * 2 * spread,
         sp = pitch + (sim.street.random() - 0.5) * 2 * spread * 0.7;
       const hit = trace(sim, from, sy, sp, w.range, car);
-      if (i < 5) a.tracers.push({ x: from.x, y: from.y, z: from.z, tx: hit.x, ty: hit.y, tz: hit.z, age: 0 });
+      if (i < 5) a.tracers.push({ ...seen, y: from.y, tx: hit.x, ty: hit.y, tz: hit.z, age: 0 });
       const fade = 1 - 0.45 * (hit.d / w.range);
       if (hit.npc) {
         heat = Math.max(
@@ -522,8 +548,9 @@ function shoot(sim: WorldSimState, yaw: number, pitch: number, height: number) {
         heat = Math.max(heat, spec.isPolice ? 26 : hit.car.aiRole === 'none' ? 0 : 10);
         if (hit.car.aiRole === 'traffic') hit.car.aiSpeedTarget = 24;
       }
-      if (hit.kind !== 'none')
-        sim.events.push({ type: 'ricochet', x: hit.x, z: hit.z, y: hit.y, intensity: hit.npc ? 1 : 0 });
+      const mark = markOf(hit, sy, sp);
+      if (mark && hit.car && !hit.car.wreck) bulletHole(sim, hit.car, mark.surface, mark);
+      if (mark) sim.events.push({ type: 'ricochet', ...mark, car: hit.car?.id, intensity: hit.npc ? 1 : 0 });
     }
     if (touched) a.skill = Math.min(100, a.skill + 0.35);
   }
@@ -549,7 +576,6 @@ export function stepArsenal(
   a.cooldown = Math.max(0, a.cooldown - dt);
   a.ready = Math.max(0, a.ready - dt);
   if (a.tracers.length) a.tracers = a.tracers.filter((t) => (t.age += dt) < 0.07);
-  if (a.blasts.length) a.blasts = a.blasts.filter((b) => (b.age += dt) < 0.75);
   stepRockets(sim, dt, report);
   if (input.weaponSlot !== undefined) {
     const id = WEAPONS[input.weaponSlot]?.id;
@@ -685,6 +711,7 @@ export function stepWrecks(sim: WorldSimState, dt: number) {
       aiRole: v.wreck.role,
       wreck: undefined,
       burn: undefined,
+      damage: undefined,
       hp: v.maxHp,
       y: 0,
       vy: 0,

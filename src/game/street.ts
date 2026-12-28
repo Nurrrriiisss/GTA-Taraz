@@ -11,6 +11,7 @@ import {
 } from './arsenal';
 import { startContest, stepContest, type Contest } from './contest';
 import { crewState, stepCrew } from './crew';
+import { restore } from './damage/state';
 import { marketState, menuItems, stepMarket, streetPrompt, CLOTHES, type Outfit, type Slot } from './market';
 import { gripOf, setWeather, stepWeather, WEATHER, weatherState, type WeatherKind } from './weather';
 import { CREWS, EXPORTS, SPOTS, TAGS, ZONES, zoneAt, type CrewId } from './streetPlaces';
@@ -112,7 +113,10 @@ export const CHEATS: { codes: string[]; about: string; run: (sim: WorldSimState)
       refill(sim);
       sim.cashKzt += 250000;
       const car = sim.vehicles.find((v) => v.id === sim.player.inVehicleId);
-      if (car) car.hp = car.maxHp;
+      if (car) {
+        car.hp = car.maxHp;
+        restore(car);
+      }
     },
   },
   {

@@ -10,7 +10,59 @@ import {
 } from '../../src/game/models';
 import { VEHICLE_SPECS } from '../../src/game/tarazMapData';
 import { createProceduralTextures } from '../../src/game/textures';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import { Actor } from '../../src/game/motion/actor';
+import { Idle } from '../../src/game/motion/idle';
+import { REST_LEFT } from '../../src/game/motion/poses';
+import { draw, row } from '../../src/game/motion/sheet';
+import { BONES, Frame, Pose, REST } from '../../src/game/motion/skeleton';
+import { dressBones } from '../../src/game/motion/skin';
 import type { NpcAppearanceId } from '../../src/game/types';
+/** The relaxed pose of the game, with the skin that bends at the joints. */
+function stand(rig: ReturnType<typeof buildPlayerCharacterMesh>) {
+  const pose = draw(REST_LEFT, new Pose(), new Frame());
+  dressBones(rig);
+  rig.bones[0].position.add(pose.hips);
+  rig.bones.forEach((b, i) => b.quaternion.copy(pose.q[i]));
+}
+/** One loop of the game's own movement as a clip for other programs. The figure stays on the spot. */
+function film(name: string, speed: number, seconds: number, frames: number) {
+  const a = new Actor(),
+    idle = new Idle(3),
+    base = row(),
+    m = { x: 0, y: 0, z: 0, yaw: 0, vx: 0, vz: speed, grounded: true };
+  const step = (dt: number) => {
+    m.z += speed * dt;
+    a.follow(m, dt);
+    idle.draw(base, dt, speed ? 0 : 1, true);
+    idle.breathe(base, dt, 0);
+    a.locomotion(base, dt);
+    a.finish(dt);
+  };
+  for (let i = 0; i < 90; i++) step(1 / 60);
+  if (speed) {
+    // Exactly one cycle, from one right footprint to the next.
+    const before = a.stride.phase;
+    step(1 / 100);
+    const beat = (a.stride.phase - before) * 100;
+    seconds = 1 / beat;
+    step((1 - (a.stride.phase % 1)) / beat);
+  }
+  const times: number[] = [],
+    hips: number[] = [],
+    turns = BONES.map((): number[] => []);
+  for (let i = 0; i <= frames; i++) {
+    times.push((i * seconds) / frames);
+    hips.push(...a.pose.hips.clone().add(REST[0]).toArray());
+    a.pose.q.forEach((q, b) => turns[b].push(...q.toArray()));
+    step(seconds / frames);
+  }
+  return new T.AnimationClip(name, seconds, [
+    new T.VectorKeyframeTrack(BONES[0] + '.position', times, hips),
+    ...turns.map((v, b) => new T.QuaternionKeyframeTrack(BONES[b] + '.quaternion', times, v)),
+  ]);
+}
+let clips: T.AnimationClip[] | undefined;
 const $ = (id: string) => document.getElementById(id)!;
 const list = $('list') as HTMLSelectElement,
   stage = $('stage');
@@ -149,10 +201,7 @@ function load(i: number) {
         ? buildNpcCharacterMesh(key as NpcAppearanceId, tx, false)
         : buildPlayerCharacterMesh(tx, false);
       if (rig.nameSprite) rig.nameSprite.visible = false;
-      rig.leftLeg.rotation.x = -0.103;
-      rig.rightLeg.rotation.x = 0.095;
-      rig.leftArm.rotation.z = -0.118;
-      rig.rightArm.rotation.z = 0.118;
+      stand(rig);
       cache.set(key, rig.root);
     } else cache.set(key, buildVehicleMesh(cars[index], tx, false).root);
   }
@@ -238,7 +287,8 @@ new ResizeObserver(resize).observe(stage);
 tab(false);
 
 // Export the selected model without scene lighting, UI sprites or contact decals.
-// Geometry remains split at steering pivots, wheel hubs and character joints.
+// Geometry remains split at steering pivots and wheel hubs. People keep their skeleton and skin, and
+// bring four loops along.
 const save = $('export') as HTMLButtonElement;
 save.onclick = async () => {
   if (!model) return;
@@ -246,7 +296,7 @@ save.onclick = async () => {
   save.disabled = true;
   save.textContent = 'PREPARING…';
   const key = human ? people[index] : cars[index].id;
-  const asset = model.clone();
+  const asset = human ? cloneSkinned(model) : model.clone();
   asset.traverse((o) => {
     if (o instanceof T.Sprite || o.name === 'Contact') o.visible = false;
     if (o instanceof T.Mesh && o.geometry.attributes.color) {
@@ -256,7 +306,13 @@ save.onclick = async () => {
     }
   });
   try {
-    const data = await new GLTFExporter().parseAsync(asset, { binary: true, onlyVisible: true, trs: true });
+    clips ??= [film('Idle', 0, 3, 24), film('Walk', 1.4, 0, 24), film('Jog', 6.2, 0, 20), film('Sprint', 10.8, 0, 20)];
+    const data = await new GLTFExporter().parseAsync(asset, {
+      binary: true,
+      onlyVisible: true,
+      trs: true,
+      animations: human ? clips : [],
+    });
     if (!(data instanceof ArrayBuffer)) throw new Error('Expected binary glTF');
     const file = URL.createObjectURL(new Blob([data], { type: 'model/gltf-binary' }));
     const link = document.createElement('a');

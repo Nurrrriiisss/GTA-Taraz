@@ -45,7 +45,7 @@ export function GameHud({ hud, onOpenMap, onCancelMission, onPlayerAction }: Gam
               <Coins size={16} /> {hud.collectiblesFound}/{hud.totalCollectibles} <span>Silk tokens</span>
             </div>
             {hud.activeMission ? (
-              <div className="pointer-events-auto px-3 py-2 rounded bg-[#090b10]/88 border-[2.5px] border-[#090b10] border-l-4 border-l-cyan-400 shadow-lg">
+              <div className="hud-card pointer-events-auto">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-sa uppercase tracking-wider text-cyan-300 font-bold">
                     {hud.activeMission.title}
@@ -74,7 +74,7 @@ export function GameHud({ hud, onOpenMap, onCancelMission, onPlayerAction }: Gam
                 </div>
               </div>
             ) : hud.sideJob ? (
-              <div className="px-3 py-2 rounded bg-[#090b10]/88 border-[2.5px] border-[#090b10] border-l-4 border-l-emerald-400 shadow-lg">
+              <div className="hud-card job">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-sa uppercase tracking-wider text-emerald-300 font-bold">
                     {hud.sideJob.kind.toUpperCase()} ·{' '}
@@ -127,7 +127,7 @@ export function GameHud({ hud, onOpenMap, onCancelMission, onPlayerAction }: Gam
         {hud.radioBannerTimer > 0 ? (
           <div
             data-testid="radio-banner"
-            className="hidden sm:flex items-center gap-2 px-4 py-1.5 rounded bg-[#090b10]/90 border-2 border-[#fbbf24]/80 text-xs font-sa font-bold uppercase tracking-wider text-amber-300 shadow-xl"
+            className="hud-chip hidden sm:flex items-center gap-2 text-xs font-sa font-bold uppercase tracking-wider"
           >
             <Radio className="w-4 h-4 text-amber-400 animate-pulse" />
             <span className="truncate max-w-[48vw]">{hud.radioStationName}</span>
@@ -149,7 +149,7 @@ export function GameHud({ hud, onOpenMap, onCancelMission, onPlayerAction }: Gam
       {hud.respawnBanner && (
         <div
           data-testid="respawn-banner"
-          className="fixed inset-x-0 top-1/2 -translate-y-1/2 z-30 pointer-events-none bg-[#05070b]/82 border-y border-slate-600/70 py-5 text-center shadow-2xl"
+          className="fixed inset-x-0 top-1/2 -translate-y-1/2 z-30 pointer-events-none respawn-band py-5 text-center shadow-2xl"
         >
           <div
             className={`font-sa text-5xl sm:text-7xl font-bold uppercase tracking-[0.18em] sa-stroke ${
@@ -167,7 +167,7 @@ export function GameHud({ hud, onOpenMap, onCancelMission, onPlayerAction }: Gam
       {!hud.respawnBanner && hud.stuntBanner && (
         <div
           data-testid="stunt-banner"
-          className="fixed left-1/2 top-20 -translate-x-1/2 z-20 pointer-events-none px-5 py-2 rounded bg-[#090b10]/90 border-2 border-cyan-400/70 text-center shadow-2xl"
+          className="fixed left-1/2 top-20 -translate-x-1/2 z-20 pointer-events-none hud-card text-center"
         >
           <div className="font-sa text-base sm:text-lg font-bold uppercase tracking-widest text-cyan-300">
             {hud.stuntBanner.title}
@@ -234,7 +234,7 @@ export function GameHud({ hud, onOpenMap, onCancelMission, onPlayerAction }: Gam
                 e.currentTarget.blur();
                 onPlayerAction('interact');
               }}
-              className="pointer-events-auto px-3 py-1 rounded bg-[#ffc64f] hover:bg-[#ffd985] border-2 border-[#090b10] text-slate-950 font-sa text-sm font-bold shadow cursor-pointer"
+              className="hud-key pointer-events-auto cursor-pointer"
             >
               {hud.street.prompt}
             </button>
@@ -250,7 +250,7 @@ export function GameHud({ hud, onOpenMap, onCancelMission, onPlayerAction }: Gam
                     e.currentTarget.blur();
                     onPlayerAction('interact');
                   }}
-                  className="px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 border-2 border-[#090b10] text-slate-950 font-sa text-xs font-bold uppercase tracking-wider shadow cursor-pointer"
+                  className="hud-key friend cursor-pointer"
                 >
                   {hud.nearbyInteractPrompt}
                 </button>
@@ -264,7 +264,7 @@ export function GameHud({ hud, onOpenMap, onCancelMission, onPlayerAction }: Gam
                     e.currentTarget.blur();
                     onPlayerAction('squad');
                   }}
-                  className="px-3 py-1 rounded bg-cyan-400 hover:bg-cyan-300 border-2 border-[#090b10] text-slate-950 font-sa text-xs font-bold uppercase tracking-wider shadow cursor-pointer"
+                  className="hud-key squad cursor-pointer"
                 >
                   {hud.nearbySquadPrompt}
                 </button>
@@ -290,7 +290,7 @@ export function GameHud({ hud, onOpenMap, onCancelMission, onPlayerAction }: Gam
           </button>
 
           {hud.nearbyVehiclePrompt && (
-            <div className="px-3 py-1 rounded bg-amber-400 border-2 border-[#090b10] text-slate-950 font-sa text-xs font-bold uppercase tracking-wider shadow">
+            <div className="hud-key">
               {hud.nearbyVehiclePrompt}
             </div>
           )}

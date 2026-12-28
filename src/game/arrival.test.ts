@@ -57,6 +57,16 @@ test('The new sequence reaches the main theme and the platform in a single playt
   assert.equal(sim.introElapsed, INTRO_LENGTH);
 });
 
+test('Every cut of the intro falls on a beat of its song', () => {
+  // 89 beats a minute.
+  const beat = 0.67416;
+  for (const at of scenes.slice(1, -1)) {
+    if (at === STEP_OUT) continue;
+    const beats = (at - TRAIN_REVEAL) / beat;
+    assert.ok(Math.abs(beats - Math.round(beats)) < 0.09, `${at} s is off the beat`);
+  }
+});
+
 test('The same coach brakes at platform 1, opens, closes, then leaves without jumping', () => {
   const sim = createInitialSimState('intro');
   const consist = new Group();

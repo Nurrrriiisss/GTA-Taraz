@@ -101,7 +101,10 @@ test('The bumper, not the middle of the car, stops at a wall', () => {
     hp: 1e6,
   });
   run(sim, 1.5, { forward: true });
-  const nose = { x: car.x + Math.sin(car.yaw) * 2.2, z: car.z + Math.cos(car.yaw) * 2.2 };
+  // The crash has made it shorter by as much as the bodywork is dented.
+  const long = 2.2 - car.damage!.outline.front;
+  assert.ok(long < 2.15);
+  const nose = { x: car.x + Math.sin(car.yaw) * long, z: car.z + Math.cos(car.yaw) * long };
   const pushed = resolveCircleAABBCollision(nose.x, nose.z, 0, 0, 0.01, wall);
   assert.ok(Math.hypot(pushed.x - nose.x, pushed.z - nose.z) < 0.12);
 });
@@ -129,8 +132,8 @@ test('Traffic fills any district, keeps to the road, and brakes for Nurislam', (
   assert.ok(sim.vehicles.filter((v) => v.ambient).length >= 12);
   assert.ok(off / samples < 0.05, 'off the road ' + off / samples);
   assert.equal(hits, 0);
-  // Stand in front of a moving driver.
-  const v = sim.vehicles.find((c) => c.ambient && Math.hypot(c.vx, c.vz) > 8)!;
+  // Stand in front of a driver who does not turn off before he arrives.
+  const v = sim.vehicles.find((c) => c.ambient && Math.hypot(c.vx, c.vz) > 8 && Math.hypot(c.ambient.to.x - c.x, c.ambient.to.z - c.z) > 35)!;
   sim.vehicles = [v];
   sim.npcs = [];
   sim.player.x = v.x + Math.sin(v.yaw) * 22;

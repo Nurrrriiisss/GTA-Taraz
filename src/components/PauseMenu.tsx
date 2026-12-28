@@ -24,10 +24,12 @@ import {
 import { CrewPage } from './StreetLife';
 import type { HudSnapshot } from '../game/types';
 import type { Radio } from '../game/radio';
-import portrait from './cover.webp?inline';
-import lights from './lights.webp?inline';
-import station from './station.webp?inline';
-import winter from './winter.webp?inline';
+import type { Choice, Level } from '../game/render/quality';
+import { ITEMS, type Item } from '../game/render/settings';
+import portrait from './cover.webp?url';
+import lights from './lights.webp?url';
+import station from './station.webp?url';
+import winter from './winter.webp?url';
 import './pause.css';
 
 type Props = {
@@ -43,6 +45,20 @@ type Props = {
   onLoad: () => boolean;
   radio: Radio;
   onCheat: (code: string) => boolean;
+  graphics: () => { choice: Choice; level: Level };
+  /** The graphics card that draws the game. */
+  card: { name: string; builtIn: boolean; windows: boolean };
+  onGraphics: (choice: Choice) => void;
+  setting: (id: Item) => string;
+  onSetting: (id: Item, value: string) => void;
+  onBenchmark: () => void;
+};
+const LEVELS: Record<Choice, string> = {
+  auto: 'Авто',
+  low: 'Низкая',
+  medium: 'Средняя',
+  high: 'Высокая',
+  ultra: 'Ультра',
 };
 const items = [
   ['missions', 'Задания', ListChecks],
@@ -198,6 +214,7 @@ function Options(p: Props) {
   const { hud } = p;
   const [msg, report] = useState('');
   const [confirm, ask] = useState<null | 'restart' | 'title'>(null);
+  const [picture, setPicture] = useState(p.graphics);
   return (
     <div className="deck">
       <div>
@@ -232,6 +249,75 @@ function Options(p: Props) {
           </>
         )}
         <p role="status">{msg}</p>
+        <h3>Графика</h3>
+        <div className="levels" role="group" aria-label="Качество графики">
+          {(Object.keys(LEVELS) as Choice[]).map((choice) => (
+            <button
+              key={choice}
+              data-testid={'gfx-' + choice}
+              aria-pressed={picture.choice === choice}
+              onClick={() => {
+                p.onGraphics(choice);
+                setPicture(p.graphics());
+              }}
+            >
+              {LEVELS[choice]}
+            </button>
+          ))}
+        </div>
+        <p>
+          Сейчас: {LEVELS[picture.level].toLowerCase()}. «Авто» подбирает качество под видеокарту и снижает его, если
+          игра тормозит.
+        </p>
+        {p.card.name && (
+          <p data-testid="gfx-card">
+            Видеокарта: {p.card.name}.
+            {p.card.builtIn && p.card.windows && (
+              <>
+                {' '}
+                Это слабая встроенная карта. Если в ноутбуке есть вторая, включите её для браузера: Параметры Windows →
+                Система → Дисплей → Графика → ваш браузер → Параметры → Высокая производительность. Потом закройте все
+                окна браузера и откройте игру снова.
+              </>
+            )}
+          </p>
+        )}
+        <details className="fine-print" data-testid="gfx-details">
+          <summary>Подробные настройки</summary>
+          {ITEMS.map(({ id, label, choices }) => (
+            <label key={id}>
+              <span>{label}</span>
+              <select
+                data-testid={'gfx-item-' + id}
+                value={p.setting(id)}
+                onChange={(e) => {
+                  p.onSetting(id, e.target.value);
+                  setPicture({ ...p.graphics() });
+                }}
+              >
+                <option value="">Как в наборе</option>
+                {choices.map(([value, name]) => (
+                  <option key={value} value={value}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+          <button
+            onClick={() => {
+              for (const { id } of ITEMS) if (p.setting(id)) p.onSetting(id, '');
+              setPicture({ ...p.graphics() });
+            }}
+          >
+            Сбросить
+          </button>
+          <p>F3 в игре показывает кадры в секунду, время процессора и видеокарты и память.</p>
+          <button data-testid="btn-bench" onClick={p.onBenchmark}>
+            Замер скорости
+          </button>
+          <p>Девять сцен за полторы минуты: поток, погоня, аварии, взрывы. Потом таблица с кадрами в секунду. Прогресс сохранится.</p>
+        </details>
       </div>
       <div>
         <h3>Статистика</h3>
@@ -282,6 +368,8 @@ function Options(p: Props) {
 // Use a single clip for all posters. Only image opacity changes while the
 // simulation sleeps. Keyboard navigation leaves the animation clock intact.
 const posters = [portrait, lights, station, winter];
+/** Fetches the posters in a quiet moment, so the first pause does not wait for them. */
+export const fetchPosters = () => posters.forEach((src) => (new Image().src = src));
 const PauseGallery = memo(function PauseGallery() {
   return (
     <div className="panorama">

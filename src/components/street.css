@@ -31,30 +31,30 @@
   height: 2px;
 }
 .crosshair i:nth-child(1) {
-  left: 6px;
+  left: var(--sights, 6px);
   top: -1px;
 }
 .crosshair i:nth-child(2) {
-  right: 6px;
+  right: var(--sights, 6px);
   top: -1px;
 }
 .crosshair i:nth-child(3) {
   width: 2px;
   height: 11px;
   left: -1px;
-  top: 6px;
+  top: var(--sights, 6px);
 }
 .crosshair i:nth-child(4) {
   width: 2px;
   height: 11px;
   left: -1px;
-  bottom: 6px;
+  bottom: var(--sights, 6px);
 }
 .crosshair.wide i:nth-child(1) {
-  left: 16px;
+  left: calc(10px + var(--sights, 6px));
 }
 .crosshair.wide i:nth-child(2) {
-  right: 16px;
+  right: calc(10px + var(--sights, 6px));
 }
 .war-banner,
 .fire-alert {

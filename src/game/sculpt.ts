@@ -10,9 +10,16 @@ export class Sculpt {
   private colors: number[] = [];
   private indices: number[] = [];
   private paint = new T.Color();
+  /** Vehicles only: what comes next belongs to this part and this pane, see damage/anatomy.ts. */
+  part = 0;
+  pane = 0;
+  /** Boxes that are thinner than this in two directions are left out. For the simple models far away. */
+  least = 0;
+  private marks: number[] = [];
   point(v: P, c: number, gain = 1) {
     const n = this.pos.length / 3;
     this.pos.push(...v);
+    this.marks.push(this.part, this.pane);
     this.paint.setHex(c).multiplyScalar(gain);
     this.colors.push(this.paint.r, this.paint.g, this.paint.b);
     return n;
@@ -29,6 +36,7 @@ export class Sculpt {
   }
   // Dimensions are full widths. Euler angles rotate around the centre of the part.
   box(c: number, x: number, y: number, z: number, w: number, h: number, d: number, rx = 0, ry = 0, rz = 0) {
+    if (this.least && w + h + d - Math.max(w, h, d) - Math.min(w, h, d) < this.least) return;
     const q = new T.Quaternion().setFromEuler(new T.Euler(rx, ry, rz));
     const a = cube.attributes.position;
     const p = new T.Vector3();
@@ -75,8 +83,9 @@ export class Sculpt {
       n
     );
   }
-  geometry() {
+  geometry(marked = false) {
     const g = new T.BufferGeometry();
+    if (marked) g.setAttribute('mark', new T.Uint8BufferAttribute(this.marks, 2));
     g.setAttribute('position', new T.Float32BufferAttribute(this.pos, 3));
     g.setAttribute('color', new T.Float32BufferAttribute(this.colors, 3));
     g.setIndex(this.indices);
@@ -84,8 +93,8 @@ export class Sculpt {
     g.computeBoundingSphere();
     return g;
   }
-  mount(parent: T.Object3D, material: T.Material, name: string, shadow = false) {
-    const mesh = new T.Mesh(this.geometry(), material);
+  mount(parent: T.Object3D, material: T.Material, name: string, shadow = false, marked = false) {
+    const mesh = new T.Mesh(this.geometry(marked), material);
     mesh.name = name;
     mesh.castShadow = mesh.receiveShadow = shadow;
     parent.add(mesh);

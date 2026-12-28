@@ -1,3 +1,4 @@
+import type { Stay } from './gatherings';
 export type GamePhase = 'title' | 'intro' | 'playing' | 'paused' | 'gameover';
 
 export type GameOutcome = 'none' | 'victory' | 'wrecked' | 'busted';
@@ -80,6 +81,13 @@ export interface VehicleState {
   /** Seconds until a burning engine explodes. */
   burn?: number;
   wreck?: { age: number; role: 'none' | 'traffic' };
+  /** Parked and untouched: the physics leaves it out until something happens to it. */
+  rest?: boolean;
+  /** What the driver does now, and the seconds since he last thought about it. */
+  drive?: { throttle: number; steer: number; handbrake: boolean };
+  lag?: number;
+  /** Dents, broken parts and hurt machinery. A sound vehicle has none. See damage/. */
+  damage?: import('./damage/state').Damage;
   tune?: import('./market').Tune;
   /** Wet or icy road under the player's car, 1 = dry. */
   gripScale?: number;
@@ -110,6 +118,14 @@ export interface PlayerFootState {
   shoveX?: number;
   shoveZ?: number;
   carHitCooldown?: number;
+  /** Weight of the body: run-up, take-off and landing. See footing.ts. */
+  footing?: import('./footing').Footing;
+  /** On the way into or out of a vehicle. */
+  /** On the way to a bench. */
+  resting?: import('./resting').Resting;
+  boarding?: import('./boarding').Boarding;
+  /** Knocked over: seconds since, and seconds until he is back on his feet. */
+  tumble?: { age: number; left: number; car?: string };
 }
 
 export type NpcRole = 'friend' | 'citizen';
@@ -137,6 +153,12 @@ export interface NpcState {
   routeId?: number;
   impact?: import('./combat').Impact;
   reaction?: import('./combat').Reaction;
+  /** Climbing out of a vehicle at this moment, with the seconds that are left. */
+  emerging?: { car: string; left: number };
+  /** Somebody who keeps to one place, alone or in conversation. */
+  stay?: Stay;
+  /** Seconds of walking left before a passer-by stops for a moment. */
+  stroll?: number;
   id: string;
   name: string;
   role: NpcRole;
@@ -337,6 +359,8 @@ export interface InputState {
   handbrake: boolean;
   descend?: boolean;
   sprint: boolean;
+  /** Stroll instead of jogging. */
+  walk?: boolean;
   interactJustPressed: boolean;
   jumpJustPressed?: boolean;
   sitJustPressed?: boolean;
@@ -393,6 +417,12 @@ export interface SimEvent {
     | 'dry_fire'
     | 'ricochet'
     | 'explosion'
+    | 'crash'
+    | 'scrape'
+    | 'part_loose'
+    | 'part_off'
+    | 'glass'
+    | 'tyre'
     | 'war'
     | 'turf_won'
     | 'tag'
@@ -401,6 +431,19 @@ export interface SimEvent {
   x: number;
   z: number;
   intensity: number;
+  /** Blasts: how large they look, 1 is a car, and the paint of the car that blew up. */
+  size?: number;
+  paint?: number;
+  /** Crashes: depth of the dent in metres, 1 minor to 4 extreme, and the part or pane that broke. */
+  depth?: number;
+  grade?: 0 | 1 | 2 | 3 | 4;
+  part?: number;
+  /** Bullets: what was struck, which way its surface faces, and on which car it is. */
+  surface?: import('./surfaces').Surface;
+  nx?: number;
+  ny?: number;
+  nz?: number;
+  car?: string;
 }
 
 export interface HudSnapshot {

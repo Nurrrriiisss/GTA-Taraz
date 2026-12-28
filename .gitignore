@@ -14,3 +14,6 @@ audio/*.mp3
 src/game/music/temporary/
 src/game/arrival.mp3
 Taraz-Explorer-Road-to-Taraz.html
+
+# Python leaves these behind
+__pycache__/

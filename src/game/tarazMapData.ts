@@ -552,6 +552,10 @@ function satBoxesOverlap(
 }
 
 export function doAABBsOverlap(a: AABB, b: AABB, pad = 0): boolean {
+  // Most pairs are far apart. A look at the distance rules them out without any trigonometry.
+  const near = (a.maxX - a.minX + a.maxZ - a.minZ + b.maxX - b.minX + b.maxZ - b.minZ) * 0.5 + pad * 2;
+  if (Math.abs(a.minX + a.maxX - b.minX - b.maxX) >= near * 2) return false;
+  if (Math.abs(a.minZ + a.maxZ - b.minZ - b.maxZ) >= near * 2) return false;
   const boxA = getBoxCornersAndAxes(
     (a.minX + a.maxX) * 0.5,
     (a.minZ + a.maxZ) * 0.5,
@@ -597,6 +601,8 @@ export function doesAABBOverlapRoad(aabb: AABB, road: RoadSegment, pad = 0): boo
 }
 
 export function isPointInTalasRiver(x: number, z: number, extraMargin = 0): boolean {
+  // Nearly every place that is asked for is far from the water.
+  if (Math.abs(x - getTalasRiverCenterX(z)) >= TALAS_RIVER_HALF_WIDTH + extraMargin) return false;
   for (const br of TALAS_RIVER_BRIDGES) {
     const dx = br.x2 - br.x1;
     const dz = br.z2 - br.z1;
@@ -608,8 +614,7 @@ export function isPointInTalasRiver(x: number, z: number, extraMargin = 0): bool
       if (Math.hypot(x - px, z - pz) <= br.width * 0.5) return false;
     }
   }
-  const cx = getTalasRiverCenterX(z);
-  return Math.abs(x - cx) < TALAS_RIVER_HALF_WIDTH + extraMargin;
+  return true;
 }
 
 export interface BuildingBlockSpec {
@@ -692,6 +697,12 @@ export const TARAZ_URBAN_PROPS: UrbanPropSpec[] = [
 ];
 export const TARAZ_STREETLIGHTS: Array<[number, number, number]> = [];
 
+let solids: readonly AABB[] | undefined;
+/**
+ * Everything solid in the finished city. The list never changes, so the simulation, the maps and
+ * every new game share it, and with it the indexes that are built over it.
+ */
+export const cityBoxes = () => (solids ??= buildCollisionAABBs()) as AABB[];
 export function buildCollisionAABBs(): AABB[] {
   // Leave a ten-metre passage from platform 1 to the taxi forecourt.
   const boxes: AABB[] = STATION_WINGS.map(({ x, z, w, d }, i) => ({

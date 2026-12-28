@@ -2,6 +2,10 @@
 // Local +Z points out of the main entrance, +X is on the visitor's right.
 // One set of numbers feeds the 3D model, the collisions, the lots and both maps.
 export type Solid = [u: number, v: number, w: number, d: number, h: number, turn?: number];
+export type Tread = [u: number, v: number, w: number, d: number, h: number, color: number];
+/** A flight of steps up to a door. */
+const flight = (n: number, v: number, w: number, d: number, rise: number, color: number, narrow = 0): Tread[] =>
+  Array.from({ length: n }, (_, i) => [0, v - i * d, w - i * narrow, d, rise * (i + 1), color]);
 export interface Site {
   id: string;
   name: string;
@@ -11,6 +15,8 @@ export interface Site {
   z: number;
   yaw: number;
   solids: Solid[];
+  /** Steps and raised slabs that people walk on. Drawn by landmarkMeshes.ts, climbed by terrain.ts. */
+  steps?: Tread[];
   /** Forecourts kept free of ordinary lots, street trees and lamps. */
   open: [u: number, v: number, w: number, d: number][];
   /** Where a GPS pin and the walking path end. */
@@ -124,6 +130,7 @@ export const LANDMARKS: Site[] = [
     z: -1213.2,
     yaw: -1.73,
     solids: [[0, 0, 35.3, 26.9, 13]],
+    steps: flight(3, 14.05, 32, 0.6, 0.12, 0xb8b3a9),
     open: [[0, 16.5, 30, 6]],
     door: [0, 17],
   },
@@ -139,6 +146,7 @@ export const LANDMARKS: Site[] = [
       [0, 0, 62, 10, 12],
       [0, 5.9, 18.4, 2.2, 12],
     ],
+    steps: flight(3, 8.6, 14, 0.5, 0.1, 0xc4bcae),
     open: [[0, 10, 56, 10]],
     door: [0, 11],
   },
@@ -151,6 +159,10 @@ export const LANDMARKS: Site[] = [
     z: -1218.9,
     yaw: -0.152,
     solids: [[0, 0, 6.4, 6.4, 13]],
+    steps: [
+      [0, 0, 9.8, 9.2, 0.24, 0xb9aea0],
+      [0, 0, 8, 7.6, 0.48, 0xa89c8d],
+    ],
     open: [[0, 0, 84, 17]],
     door: [0, 6.5],
   },
@@ -169,6 +181,7 @@ export const LANDMARKS: Site[] = [
       [-12.6, 8, 3.4, 3.4, 26],
       [12.6, 8, 3.4, 3.4, 26],
     ],
+    steps: flight(4, 11.6, 5.6, 0.5, 0.07, 0xb5b2ac, 0.2),
     open: [[0, 14, 27, 9]],
     door: [0, 14],
   },
@@ -355,8 +368,10 @@ export const GROUNDS: Ground[] = [
 export function inGround(g: Ground, x: number, z: number) {
   let inside = false;
   for (let i = 0, j = g.edge.length - 1; i < g.edge.length; j = i++) {
-    const [ax, az] = g.edge[i],
-      [bx, bz] = g.edge[j];
+    const ax = g.edge[i][0],
+      az = g.edge[i][1],
+      bx = g.edge[j][0],
+      bz = g.edge[j][1];
     if (az > z !== bz > z && x < ((bx - ax) * (z - az)) / (bz - az) + ax) inside = !inside;
   }
   return inside;

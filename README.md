@@ -3,7 +3,7 @@
 
 ![Weapons, crew wars, shops, bikes, parachute and weather](screenshots/features.jpg)
 
-[Русская версия](README-RU.md) · [How the map matches the real city](MAP.md)
+[Русская версия](README-RU.md) · [How the map matches the real city](MAP.md) · [Graphics and art direction](ART.md) · [How people move](MOTION.md) · [Fire, smoke and shots](EFFECTS.md) · [Crashes and damage](DAMAGE.md) · [Performance](PERFORMANCE.md)
 
 ## Play
 
@@ -19,6 +19,43 @@ npm run dev       # play at http://localhost:3000
 npm test          # automatic tests
 npm run release   # one-file game in dist/Taraz-Explorer.html
 ```
+
+## Graphics
+
+![Before on the left, after on the right](screenshots/graphics.jpg)
+
+The game picks a quality tier for your GPU. If frames get slow it first draws fewer pixels, then lowers the tier. Change it under **Esc → Параметры → Графика**. Below the four levels, **Подробные настройки** changes fifteen items one by one: resolution, shadows, view distance, textures, edges, plants, traffic, passers-by, particles, reflections, post-processing, damage and a frame limit. Effects, colours, modules and the asset manifest are in [ART.md](ART.md).
+
+**F3** shows frames per second, the slowest hundredth of them, processor and graphics card times, draw calls, memory and more. What was slow, what was done about it and the measurements are in [PERFORMANCE.md](PERFORMANCE.md).
+
+**A laptop with two graphics cards?** Windows often gives a browser the weak one inside the processor. The game then says so on the title screen. To change it, open Windows Settings → System → Display → Graphics, choose your browser, Options → High performance, and restart the browser.
+
+## Move
+
+![Sprint, leap, kick, getting in, car hit, arrest, conversation, reversing](screenshots/motion.jpg)
+
+| Keys | On foot |
+| --- | --- |
+| **W A S D** | Jog, turn, step back. While aiming, **A** and **D** step sideways |
+| **Alt** | Walk. On a touch screen push the stick lightly |
+| **Shift** | Sprint |
+| **Space** | Jump. With **B** held it is a dodge: back, or to the side of **A** or **D** |
+| **F** | Get into the nearest vehicle, and out again |
+| **Z** | Sit on a bench or on the ground |
+
+Nurislam has weight. He needs a moment to reach full speed and a few steps to stop from a sprint, and a high landing takes the breath out of him. He walks to the driver’s door, opens it and sits down. Any movement key calls that off. Above 20 km/h **F** throws him out of the car, and he rolls until he can get up. Friends ride along in their own seats, and the driver of a stolen car leaves by the other door. How it works and how to add movements is in [MOTION.md](MOTION.md).
+
+## Fire, smoke and shots
+
+![Explosion, fire in the river, burnout, backfire, muzzle flash, bullets on a car, spray in the rain, engine on fire](screenshots/effects.jpg)
+
+Explosions play in four stages, from the flash to a wreck that burns for twenty seconds and leaves the road black. Exhaust follows the revs, sports cars spit fire between gears, and a damaged engine steams, smokes and finally burns. Hold **W** and **Space** for a burnout. Bullets answer by material: sparks from metal, cracks in glass, splinters from wood, rings on water. Every sound comes from its place and echoes off the houses. The four levels **Low**, **Medium**, **High** and **Ultra** are under **Esc → Параметры → Графика**. How it works and how to add effects is in [EFFECTS.md](EFFECTS.md).
+
+## Crashes
+
+![Crushed corner, a pole, a door torn off, a crushed tail, a dented roof, a hood up in steam, a lost wheel, a bus](screenshots/damage.jpg)
+
+Metal bends where it was struck, as deep as the energy of the crash reaches, and stays that way. A pole leaves a narrow notch, a wall a flat nose. Bumpers hang and drag sparks, hoods fly up, doors stick in their frames or come off, windscreens crack, side windows burst. A torn radiator steams until the engine gets too hot, a bent wheel pulls to its side, a flat tyre slides, and a car can lose a wheel or its engine for good. Traffic, police and parked cars take damage by the same rules. The workshop repairs everything. How it works is in [DAMAGE.md](DAMAGE.md).
 
 ## Drive Route 08
 
@@ -41,7 +78,7 @@ The unit names and response rules are fictional. Adjust thresholds, caps, speeds
 
 ## Model Studio
 
-Open **Taraz-Model-Studio.html** directly. Select **Vehicles** or **People**, then use the list or the arrow keys. Drag to orbit, scroll or pinch to zoom, or turn on **Rotate**. The home icon restores the camera. **Export GLB** downloads the current asset with its textures. The same 23 ready-to-import models are in **Models**.
+Open **Taraz-Model-Studio.html** directly. Select **Vehicles** or **People**, then use the list or the arrow keys. Drag to orbit, scroll or pinch to zoom, or turn on **Rotate**. The home icon restores the camera. **Export GLB** downloads the current asset with its textures. The same 25 ready-to-import models are in **Models**. People come with their skeleton and four loops: idle, walk, jog and sprint.
 
 The game builds all models in memory from the TypeScript sources, so the portable game still runs without extra files. To change the game models, edit the sources listed in [Models/README.md](Models/README.md).
 
@@ -99,7 +136,7 @@ Press **M → Landmarks**. Every site stands on its real map position (1 game un
 
 ## On-foot combat
 
-Click, press **Q** or tap **Punch** to strike. **F** also punches when no vehicle is available. Tap three times to chain light strikes into a finisher. **H** or the heavy button performs the selected style’s heavy attack. Punch while sprinting forward for a shove. Hold **B** for a moving guard against frontal hits. Hold **right mouse** or **L** to face a nearby hostile. Release, turn or sprint to drop focus. Drag the left mouse button to orbit as usual.
+Click, press **Q** or tap **Punch** to strike. **F** also punches when no vehicle is available. Tap three times to chain light strikes into a finisher. **H** or the heavy button performs the selected style’s heavy attack. Punch while sprinting forward for a shove. Hold **B** for a moving guard against frontal hits. **B** and **Space** together step out of the way: back, or to the side with **A** or **D**. A punch pressed during the dodge follows at once. Hold **right mouse** or **L** to face a nearby hostile. Release, turn or sprint to drop focus. Drag the left mouse button to orbit as usual.
 
 Press **Y** or click the style name on foot between attacks. Your camera remains free.
 
@@ -166,11 +203,11 @@ Progress is saved after every contract, side job, stunt and Silk token, and when
 
 ## Traffic
 
-Eighteen cars circulate around the player on the real street graph. They keep right, brake for people and cars, sound the horn and drive around a blocked lane. Tune this in `src/game/traffic.ts`. Cars are solid on foot and hurt at speed.
+Up to 24 cars circulate around the player on the real street graph, 18 at the High level. They keep right, brake for people and cars, sound the horn and drive around a blocked lane. Tune this in `src/game/traffic.ts`. Cars are solid on foot and hurt at speed.
 
 ## Phones and tablets
 
-A touch screen shows a steering stick, **F** (enter or leave), sprint or nitro, jump or handbrake, punch or fire, and a weapon switch. Drag the view to look around.
+A touch screen shows a steering stick (a light push walks), **F** (enter or leave), sprint or nitro, jump or handbrake, punch or fire, and a weapon switch. Drag the view to look around.
 
 ## Source and integration
 
@@ -194,10 +231,11 @@ The opening is integrated into the main engine. The Canvas animation and caption
 - `src/components/IntroOverlay.tsx`, `railJourney.ts`, `intro.css` and `astana.webp` handle the illustrated scenes and titles.
 - `src/components/southbound.ts` directs the extra shots. `nightTrain.ts` and `railLandscapes.ts` draw the scenery and `reelArt.ts` supplies shared drawing functions.
 - `src/game/station.ts` builds the station around an open concourse. `stationPoint` in `tarazMapData.ts` maps door-relative positions into the city.
+- `src/game/express.ts` builds the locomotive and the sleeping cars. `forge.ts` is the workbench for detailed models that cost one draw call.
 - `src/game/train.ts` places each coach on the railway and controls the sliding door.
 - `src/game/vehiclePhysics.ts` shares the same arrival pose for completion and skip.
 - `src/game/TarazWorldEngine.ts` moves the camera, animates the two characters and hands control to the player.
 - `src/game/audio.ts` decodes the intro music once: `arrival.mp3` if you add one, otherwise Steppe Riders. The music runs continuously from the start of the recording and fades from 62.12 s until control returns at 64 s. Replace it with a 64-second clip you can use before rebuilding if you want a different cue.
-- `src/game/radio.ts` runs Taraz FM. `soundtrack.ts` unpacks the built-in songs and `musicLibrary.ts` keeps added MP3s.
+- `src/game/radio.ts` runs Taraz FM. `soundtrack.ts` knows the built-in songs and `musicLibrary.ts` keeps added MP3s. On a web server songs and pictures are files of their own that load when they are needed. `scripts/offline.mjs` packs them into the single page.
 
 The game is based on [Taraz Explorer](https://github.com/Nurrrriiisss/Taraz-Explorer). See [MAP.md](MAP.md) for map credits and regeneration. The pause slideshow contains personal portraits. Keep that in mind before sharing the build publicly.

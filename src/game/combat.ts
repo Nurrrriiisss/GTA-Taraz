@@ -38,6 +38,8 @@ export function cycleStyle(sim: WorldSimState) {
   sim.toastText = 'Fighting style · ' + STYLES[c.style].name;
   sim.toastTimer = 1.3;
 }
+/** Blows that stand on one leg. */
+export const KICKING: ReadonlySet<string> = new Set(['kick', 'low', 'round', 'knee']);
 // Input buffer and chain reset are seconds. Muscle adds damage per stat point.
 // The sprint burst adds metres per second only before contact.
 const CHAIN_WINDOW = 0.82,
@@ -61,7 +63,15 @@ const COUNTER = {
 };
 type Attack = keyof typeof MELEE;
 export type Swing = { focused?: boolean; kind: Attack; elapsed: number; contacted: boolean; hold: number };
-export type Impact = { age: number; hold: number; down: boolean; push: number };
+export type Impact = {
+  age: number;
+  hold: number;
+  down: boolean;
+  push: number;
+  /** What it was, for the picture: a blow or a bullet, and the direction it came from. */
+  kind?: Attack | 'shot';
+  from?: number;
+};
 export type Reaction = {
   anger: number;
   wind: number;
@@ -72,13 +82,41 @@ export type Reaction = {
   fleeing: boolean;
   /** Running from gunfire rather than from a fist fight. */
   panic?: boolean;
+  /** Too frightened to run: down on the ground with the hands over the head. */
+  cower?: boolean;
   follow: boolean;
   pair: boolean;
 };
 
+/** A quick step out of the way: to the left (1) or right (-1) of the fighter, or back (0). */
+export type Dodge = { side: -1 | 0 | 1; t: number };
+export const DODGE = { duration: 0.46, back: 1.25, side: 1.1, rest: 0.12, safeFrom: 0.02, safeTo: 0.36 };
+/** Is a punch thrown now going to hit thin air? */
+export const evading = ({ dodge: d }: Combat) => !!d && d.t >= DODGE.safeFrom && d.t <= DODGE.safeTo;
+
+/** A bystander who has seen enough: runs, or ducks for `cower` seconds first. */
+export function fright(n: NpcState, seconds: number, cower = 0): Reaction {
+  return {
+    anger: seconds + cower,
+    cower: cower > 0,
+    rest: cower,
+    wind: 0,
+    swing: 0,
+    moving: true,
+    follow: false,
+    side: n.id.length % 2 ? 1 : -1,
+    pair: false,
+    fleeing: true,
+    panic: true,
+  };
+}
+
 export function combatState() {
   return {
     style: 0,
+    dodge: null as Dodge | null,
+    /** Seconds before the feet are ready for the next one. */
+    dodgeRest: 0,
     swing: null as Swing | null,
     combo: 0,
     window: 0,
@@ -96,14 +134,14 @@ export type Combat = ReturnType<typeof combatState>;
 
 // Jump, water, seats and vehicles discard pending contacts without resetting world stats.
 export function cancelMelee(c: Combat) {
-  c.swing = null;
+  c.swing = c.dodge = null;
   c.combo = c.window = c.queued = c.assistYaw = c.recoil = 0;
   c.guard = c.assisted = c.queuedHeavy = false;
 }
 
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.z - b.z);
 // Keep each walker's outfit the same across simulation and rendering distances.
-const residentOutfits = [
+export const residentOutfits = [
   'citizen_amber',
   'citizen_teal',
   'citizen_burgundy',
@@ -182,7 +220,7 @@ export function clearReach(
   ignore2?: string | null
 ) {
   for (const box of collisionIndex(sim.aabbs).range(a.x, a.z, distance(a, b) + margin)) {
-    if (box.height < 0.68) continue;
+    if (box.height < 0.68 || box.id === ignore) continue;
     if (
       crosses(
         a,
@@ -257,7 +295,7 @@ function strike(sim: WorldSimState, n: NpcState, kind: Attack) {
   n.yaw = Math.atan2(p.x - n.x, p.z - n.z);
   n.greetPauseTimer = n.pauseTimer = 0;
   n.y = n.vy = n.vx = n.vz = n.rotX = n.rotZ = 0;
-  n.impact = { age: 0, hold: a.stop, down, push: a.push };
+  n.impact = { age: 0, hold: a.stop, down, push: a.push, kind, from: n.yaw };
   n.knockdownTimer = down && !killed ? DOWN_TIME : 0;
   if (n.officer) {
     n.officer.stun = 0.45;
@@ -339,6 +377,28 @@ function startStrike(sim: WorldSimState, shove: boolean) {
   sim.events.push({ type: 'melee_swing', x: p.x, z: p.z, intensity: 1 });
 }
 
+// Guard and Jump together: a step to the side that is pressed, or back.
+export function startDodge(sim: WorldSimState, input: InputState) {
+  const { combat: c, player: p } = sim;
+  if (c.dodge || c.dodgeRest > 0) return;
+  cancelMelee(c);
+  c.guard = true;
+  c.dodge = { side: input.left === input.right ? 0 : input.left ? 1 : -1, t: 0 };
+  sim.events.push({ type: 'melee_swing', x: p.x, z: p.z, intensity: 0.6 });
+}
+/** Speed of a dodge in the world. Quick off the mark, then the feet catch up. */
+export function dodgeSpeed(sim: WorldSimState) {
+  const { combat: c, player: p } = sim,
+    d = c.dodge;
+  if (!d) return null;
+  const u = d.t / DODGE.duration,
+    // The area below this curve is 0.5.
+    shape = u < 0.2 ? u / 0.2 : Math.max(0, 1 - (u - 0.2) / 0.8),
+    speed = ((d.side ? DODGE.side : DODGE.back) / DODGE.duration) * 2 * shape,
+    yaw = p.yaw + c.assistYaw + (d.side ? (d.side * Math.PI) / 2 : Math.PI);
+  return { vx: Math.sin(yaw) * speed, vz: Math.cos(yaw) * speed };
+}
+
 // One press buffers at most one follow-up. Movement and world time never wait for a swing.
 export function stepMelee(
   sim: WorldSimState,
@@ -351,10 +411,15 @@ export function stepMelee(
     p = sim.player;
   if (!p.isGrounded || p.isSitting || inWater(p)) return cancelMelee(c);
   c.recoil = Math.max(0, c.recoil - dt * 4.8);
-  const running = !!p.isSprinting;
+  c.dodgeRest = Math.max(0, c.dodgeRest - dt);
+  if (c.dodge && (c.dodge.t += dt) >= DODGE.duration) {
+    c.dodge = null;
+    c.dodgeRest = DODGE.rest;
+  }
+  const running = !!p.isSprinting && !c.dodge;
   if (running && (c.swing?.kind !== 'shove' || !input.forward)) cancelMelee(c);
   c.guard = !!input.guard && !running;
-  if (c.guard) {
+  if (c.guard && !c.dodge) {
     c.swing = null;
     c.combo = c.queued = c.window = 0;
   }
@@ -372,20 +437,23 @@ export function stepMelee(
   if (!c.window) c.combo = 0;
   c.queued = Math.max(0, c.queued - dt);
   if (
-    !c.guard &&
+    (!c.guard || c.dodge) &&
     (!running || input.forward) &&
     (punchWithF || input.hitJustPressed || input.heavyJustPressed)
   ) {
     // Once a light attack makes contact, accept the next tap through hit-stop
     // and recovery. Cap the queue at one even when the button is mashed.
+    // A press during a dodge is the counter that follows it.
     const prev = c.swing;
-    c.queued =
-      prev?.contacted && c.combo
+    c.queued = c.dodge
+      ? DODGE.duration - c.dodge.t + BUFFER
+      : prev?.contacted && c.combo
         ? Math.max(BUFFER, MELEE[prev.kind].duration - prev.elapsed + prev.hold + 0.12)
         : BUFFER;
     c.queuedHeavy = !!input.heavyJustPressed;
   }
-  if (!c.swing && c.queued > 0) startStrike(sim, running && input.forward);
+  if (c.dodge) return;
+  if (!c.swing && !c.guard && c.queued > 0) startStrike(sim, running && input.forward);
   const s = c.swing;
   if (!s) return;
   const a = MELEE[s.kind];
@@ -477,16 +545,11 @@ function stepImpact(sim: WorldSimState, n: NpcState, hit: Impact, dt: number) {
   }
 }
 
-// Both the crowd instances and the named rigs use the same recovery and punch timings.
-export function flinch(n: NpcState) {
-  return n.impact && !n.impact.down ? 1 - ease(n.impact.age / FLINCH) : 0;
+/** Where a rival's punch is: 0 start, 1 contact, 2 back on guard. Undefined between punches. */
+export function counterTime(r: Reaction) {
+  if (r.wind > 0) return 1 - r.wind / (r.follow ? COUNTER.followWind : COUNTER.wind);
+  if (r.swing > 0) return Math.max(1, 2 - r.swing / COUNTER.recover);
 }
-export function counterPose(r: Reaction) {
-  const wind = r.wind ? 1 - r.wind / (r.follow ? COUNTER.followWind : COUNTER.wind) : 0;
-  const extension = r.swing ? ease(r.swing / COUNTER.recover) : ease((wind - 0.63) / 0.37);
-  return { extension, pull: Math.sin(Math.PI * wind) * (1 - extension) };
-}
-
 export function updateRivals(sim: WorldSimState, dt: number, damage: (amount: number) => void) {
   const p = sim.player,
     c = sim.combat;
@@ -507,7 +570,13 @@ export function updateRivals(sim: WorldSimState, dt: number, damage: (amount: nu
       n.reaction = undefined;
       continue;
     }
-    if (n.impact || n.knockdownTimer || n.y > 0.01) continue;
+    if (n.impact || n.knockdownTimer || n.y > 0.01 || n.emerging) continue;
+    // Frozen with fear for a few seconds, then up and away.
+    if (r.cower) {
+      if ((r.rest -= dt) > 0) continue;
+      r.cower = false;
+      r.rest = 0;
+    }
     const bearing = Math.atan2(p.x - n.x, p.z - n.z);
     r.rest = Math.max(0, r.rest - dt);
     r.swing = Math.max(0, r.swing - dt);
@@ -518,8 +587,9 @@ export function updateRivals(sim: WorldSimState, dt: number, damage: (amount: nu
       if (r.wind > 0) continue;
       r.swing = COUNTER.recover;
       sim.events.push({ type: 'melee_swing', x: n.x, z: n.z, intensity: 1 });
-      const landed =
-        d <= COUNTER.range && p.y < 0.9 && Math.cos(bearing - n.yaw) > 0.54 && clearReach(sim, n, p);
+      const aimed =
+          d <= COUNTER.range && p.y < 0.9 && Math.cos(bearing - n.yaw) > 0.54 && clearReach(sim, n, p),
+        landed = aimed && !evading(c);
       const guarded = landed && c.guard && Math.cos(p.yaw + c.assistYaw - bearing) < -0.22;
       if (landed) {
         // Let the attacker linger at extension while the player recoils, with live movement.
@@ -530,7 +600,8 @@ export function updateRivals(sim: WorldSimState, dt: number, damage: (amount: nu
         sim.events.push({ type: 'collision_light', melee: true, x: p.x, z: p.z, intensity: guarded ? 3 : 8 });
       }
       r.follow = landed && !guarded && r.pair && !r.follow;
-      r.rest = r.follow ? COUNTER.recover : 1.05;
+      // Whoever swings at the air is open for a moment.
+      r.rest = r.follow ? COUNTER.recover : aimed && !landed ? 1.4 : 1.05;
       if (!r.follow) r.pair = !r.pair;
       continue;
     }

@@ -218,7 +218,7 @@ function dispatchCar(sim: WorldSimState, count: number, make: typeof createVehic
   const beat =
     sim.wantedLevel <= 3 &&
     sim.vehicles.find(
-      (v) => v.aiRole === 'traffic' && v.specId === 'patrol_cruiser' && v.hp > 0 && dist(p, v) < 90
+      (v) => v.aiRole === 'traffic' && v.specId === 'patrol_cruiser' && v.hp > 0 && !v.damage?.dead && dist(p, v) < 90
     );
   if (beat) {
     beat.aiRole = 'police';
